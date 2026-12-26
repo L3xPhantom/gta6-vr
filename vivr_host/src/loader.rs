@@ -159,6 +159,11 @@ unsafe extern "system" fn hook_load_library_ex_w(
     let orig: LoadLibraryExW = std::mem::transmute(ORIG_LOAD_LIBRARY_EX_W.load(Ordering::SeqCst));
     let module = orig(name, file, flags);
     if !module.is_null() && !DONE.load(Ordering::SeqCst) {
+        // (0.5.61) Nobody writes to the game while the runtime's patcher does: neither we nor, as
+        // it is this thread that would, the runtime.
+        if pe_id(module as usize) == Some((game::TIMESTAMP, game::SIZE_OF_IMAGE)) {
+            crate::guarded("the wait for the runtime's patcher", crate::patcher::wait);
+        }
         check(module as usize);
     }
     module
