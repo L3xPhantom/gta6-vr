@@ -101,6 +101,9 @@ pub(crate) const GAME_LEFT_BUSY: u32 = 1 << 27;
 pub(crate) const GAME_AT_BELT: u32 = 1 << 28;
 /// (0.5.49, vivr 0.9.188, wheel.rs) The weapon wheel is open over the 3D view.
 pub(crate) const GAME_WHEEL: u32 = 1 << 29;
+/// (0.5.63, vivr 0.9.192, car.rs) The player drives a car and the left controller is where the
+/// steering wheel is: its grip closed there takes the wheel (wheel.rs), not the gun.
+pub(crate) const GAME_AT_WHEEL: u32 = 1 << 30;
 // VRG1 flags, bits 16 to 23 (mod 0.9.174): the gun just fired (rumble.rs, `Guns`).
 
 static POSE: AtomicUsize = AtomicUsize::new(0);

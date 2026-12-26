@@ -158,6 +158,9 @@ phone_stick = true
 grip_wheel = true
 # In a vehicle, the right grip takes hold of the wheel and your hand turns it.
 wheel_hand = true
+# In a car the left grip takes the wheel too when that hand is at the wheel; anywhere else it draws
+# your pistol. false = the left grip is always the pistol's.
+wheel_two_hands = true
 
 # false = the right grip does NOT reach the game as RB (take cover). The mod still uses it
 # (holsters, two hands).

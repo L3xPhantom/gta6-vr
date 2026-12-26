@@ -60,6 +60,54 @@ pub fn fading(now_us: u64) -> bool {
     now_us < FADE_UNTIL.load(Ordering::Relaxed)
 }
 
+/// (0.9.192, host 0.5.63 `wheel_two_hands`) VRG1 flag: the player drives a car and the left
+/// controller is where the steering wheel is: its grip closed there takes the wheel, not the gun.
+pub const GAME_AT_WHEEL: u32 = 1 << 30;
+/// Where that is, from the seat's eye point (vehicle axes, m): to each side, how far ahead, and
+/// how far below the eyes. The window (the gun's place) and the lap are out of it.
+const WHEEL_SIDE_M: f32 = 0.33;
+const WHEEL_AHEAD_M: [f32; 2] = [0.18, 0.80];
+const WHEEL_UP_M: [f32; 2] = [-0.60, -0.08];
+/// Once in it, this much further out still counts (m).
+const WHEEL_KEEP_M: f32 = 0.04;
+/// The word counts while the hook calls go on (us).
+const WHEEL_FRESH_US: u64 = 350_000;
+static AT_WHEEL_US: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
+pub fn by_the_wheel(was: bool, at: Vec3) -> bool {
+    let k = if was { WHEEL_KEEP_M } else { 0.0 };
+    at.is_finite()
+        && at.x.abs() <= WHEEL_SIDE_M + k
+        && at.y >= WHEEL_AHEAD_M[0] - k
+        && at.y <= WHEEL_AHEAD_M[1] + k
+        && at.z >= WHEEL_UP_M[0] - k
+        && at.z <= WHEEL_UP_M[1] + k
+}
+
+/// Each call in a vehicle: where the left hand is (`None`: not driving a car, or not known).
+/// Whether it has just come to the wheel.
+pub fn left_hand(at: Option<Vec3>, now_us: u64) -> bool {
+    let was = at_wheel(now_us);
+    let is = at.is_some_and(|at| by_the_wheel(was, at));
+    AT_WHEEL_US.store(if is { now_us } else { 0 }, Ordering::Relaxed);
+    is && !was
+}
+
+fn at_wheel(now_us: u64) -> bool {
+    let t = AT_WHEEL_US.load(Ordering::Relaxed);
+    t != 0 && now_us.saturating_sub(t) < WHEEL_FRESH_US
+}
+
+/// The flag of this module for the host.
+pub fn flags(now_us: u64) -> u32 {
+    if at_wheel(now_us) {
+        GAME_AT_WHEEL
+    } else {
+        0
+    }
+}
+
 /// Native turning (0.9.91): the view never turns by itself. Getting in or out, the jump between
 /// the vehicle's heading and the game camera's is kept as an offset (the view keeps looking where
 /// it looked); then, while the player turns the head, the view turns a little more or a little
@@ -380,6 +428,36 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn the_left_hand_at_the_wheel() {
+        // On the rim: at the left, at the top, at the bottom.
+        for at in [(-0.19, 0.45, -0.35), (0.0, 0.50, -0.17), (0.0, 0.38, -0.52)] {
+            assert!(by_the_wheel(false, Vec3::new(at.0, at.1, at.2)), "{at:?}");
+        }
+        // Out of the window, up before the eyes, in the lap, at the chest, behind.
+        for at in [
+            (-0.55, 0.35, -0.20),
+            (-0.10, 0.55, 0.0),
+            (-0.15, 0.25, -0.70),
+            (-0.15, 0.08, -0.35),
+            (-0.2, -0.3, -0.3),
+        ] {
+            assert!(!by_the_wheel(false, Vec3::new(at.0, at.1, at.2)), "{at:?}");
+        }
+        // It does not flicker at the edge.
+        let edge = Vec3::new(-0.35, 0.45, -0.35);
+        assert!(!by_the_wheel(false, edge) && by_the_wheel(true, edge));
+        assert!(!by_the_wheel(true, Vec3::new(f32::NAN, 0.4, -0.3)));
+        // The word for the host, and that it goes stale.
+        let rim = Some(Vec3::new(-0.19, 0.45, -0.35));
+        assert!(left_hand(rim, 1_000_000) && !left_hand(rim, 1_020_000));
+        assert_eq!(flags(1_100_000), GAME_AT_WHEEL);
+        assert_eq!(flags(1_500_000), 0);
+        left_hand(rim, 1_600_000);
+        left_hand(None, 1_620_000);
+        assert_eq!(flags(1_620_000), 0);
     }
 
     #[test]

@@ -95,7 +95,9 @@ Pon la mano vacía en la puerta, cierra el agarre cuando vibre el mando y tira o
 <img src="guide/car-photo.jpg" alt="La vista desde el asiento del conductor" width="640">
 
 - Para subir y bajar se usa el botón de siempre del juego.
-- **Volante con la mano:** pon la mano derecha donde está el volante y cierra el agarre. Gira la mano como si giraras el volante. Al soltarlo vuelves a girar con el stick izquierdo. Se apaga en menú VR > **Controllers** > **Steer by hand**.
+- **Volante con las manos:** pon las manos donde está el volante y cierra los agarres. Gíralas como si giraras el volante. Con una basta, y puedes ir cambiando de mano: mientras una lo sujete, el volante sigue girado. Al soltarlo con las dos vuelves a girar con el stick izquierdo. Se apaga en menú VR > **Controllers** > **Steer by hand**.
+- **El agarre izquierdo** coge el volante si esa mano está en el volante, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla. Con esa mano en el volante, su gatillo no dispara. Si quieres el agarre izquierdo solo para la pistola: menú VR > **Controllers** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
+- Con una mano en el volante el stick es para acelerar y frenar; solo gira si lo empujas bien hacia un lado.
 - **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante.
 
 ## En el aire

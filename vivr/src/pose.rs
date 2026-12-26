@@ -2951,6 +2951,13 @@ pub fn early_note() -> String {
 /// The hand the game holds the player's gun in: the right (1), in a vehicle the left (0).
 static GUN_HAND: AtomicUsize = AtomicUsize::new(1);
 
+/// 0.9.192: where the game last had each hand while it was the game's own (the ped's axes).
+static OWN_HAND: [[AtomicU32; 3]; 2] = [const { [const { AtomicU32::new(0) }; 3] }; 2];
+
+pub fn own_hands() -> [Vec3; 2] {
+    [0, 1].map(|k: usize| load3(&OWN_HAND[k]))
+}
+
 pub fn set_gun_hand(k: usize) {
     GUN_HAND.store(k.min(1), Ordering::Relaxed);
 }
@@ -4594,6 +4601,10 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         live_seen(k, live, now);
         let fade = fade_step(k, live, now);
         if fade <= 0.0 {
+            // The hand is the game's: where it has it (in a car, on the wheel; for the log).
+            if u32::from(arm.hand) < n {
+                store3(&OWN_HAND[k], rd_x(object(arm.hand)).t);
+            }
             continue;
         }
         let bones = [
