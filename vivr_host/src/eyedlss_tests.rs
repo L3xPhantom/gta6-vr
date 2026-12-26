@@ -72,40 +72,49 @@ fn gives_up_only_when_it_begins_anew_all_the_time() {
     assert!((0..240).any(|i| w.note(i % 2 == 0)));
 }
 
-/// FidelityFX's Halton number, as larp and VODKA answer `ffxQuery` with.
-fn halton(mut i: i32, base: i32) -> f32 {
-    let (mut f, mut r) = (1.0, 0.0);
-    while i > 0 {
-        f /= base as f32;
-        r += f * (i % base) as f32;
-        i /= base;
+#[test]
+fn each_eye_goes_through_the_whole_sequence() {
+    // The largest stretch of the pixel's width with no offset in it.
+    let gap = |offsets: &[[f32; 2]]| {
+        let mut x: Vec<f32> = offsets.iter().map(|o| o[0]).collect();
+        x.sort_by(f32::total_cmp);
+        let round = x[0] + 1.0 - x[x.len() - 1];
+        x.windows(2).map(|w| w[1] - w[0]).fold(round, f32::max)
+    };
+    let count = 32;
+    let (mut last, mut second) = (0, false);
+    let mut eyes = [Vec::new(), Vec::new()];
+    let mut plain = [Vec::new(), Vec::new()];
+    for frame in 0..2 * count {
+        let index = frame % count;
+        second ^= went_round(last, index, count);
+        last = index;
+        let shared = shared_index(index, count, second);
+        assert!((0..count).contains(&shared));
+        eyes[frame as usize % 2].push(r2(shared));
+        plain[frame as usize % 2].push(r2(index));
     }
-    r
+    for eye in 0..2 {
+        assert!(gap(&plain[eye]) > 0.3, "{}", gap(&plain[eye]));
+        assert!(gap(&eyes[eye]) < 0.15, "{}", gap(&eyes[eye]));
+    }
+    assert_eq!(eyes[0], eyes[1]);
 }
 
 #[test]
-fn each_eye_goes_through_the_whole_pixel() {
-    let phases = 32;
-    let x = |index: i32, count: i32| halton(index.rem_euclid(count) + 1, 2) - 0.5;
-    let span = |v: Vec<f32>| {
-        let (lo, hi) = v
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
-        hi - lo
-    };
-    for eye in 0..2 {
-        // As the game asks: one eye only ever gets one side of the pixel.
-        let one = span((0..64).map(|k| x(2 * k + eye, phases)).collect());
-        assert!(one < 0.5, "{one}");
-        // Shared by the two frames of a pair: all of it, in as many steps as before.
-        let ours: Vec<f32> = (0..32)
-            .map(|k| x(shared_index(2 * k + eye), 2 * phases))
-            .collect();
-        let mut all = ours.clone();
-        all.sort_by(f32::total_cmp);
-        all.dedup();
-        assert_eq!(all.len(), 32);
-        assert!(span(ours) > 0.93);
+fn the_games_own_offsets() {
+    // Seen in the game (DLSS is given them with the sign turned).
+    for (i, x, y) in [
+        (19, 0.34268, -0.17304),
+        (20, 0.09755, 0.39680),
+        (11, 0.30365, 0.26824),
+        (4, 0.01951, 0.27936),
+    ] {
+        let o = r2(i);
+        assert!(
+            (o[0] - x).abs() < 2e-5 && (o[1] - y).abs() < 2e-5,
+            "{i}: {o:?}"
+        );
     }
 }
 

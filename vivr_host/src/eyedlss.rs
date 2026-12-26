@@ -16,11 +16,12 @@
 //!    other eye's). A small compute pass joins it with the motion of the frame before, so it goes
 //!    to this eye's own last picture. Where the point was hidden from the other eye, the motion
 //!    comes from the depth and the frames' cameras (`cam.rs`).
-//! 3. **All of the pixel for each eye.** The game moves the camera inside the pixel by a Halton
-//!    sequence, whose base-2 part is below one half on every second frame: with one eye per
-//!    frame, each eye would only ever see one half of every pixel. The game asks for those offsets
-//!    through its import `ffxQuery`; while the eyes alternate, both frames of a pair get the same
-//!    offset, so each eye goes through the whole sequence.
+//! 3. **The pixel evenly for each eye.** The game moves the camera inside the pixel by a sequence of
+//!    offsets, one per frame. With one eye per frame each eye gets every second one, and those lie
+//!    unevenly (with 32 offsets, more than a third of the pixel's width between two of them). While
+//!    the eyes alternate both frames of a pair get the same offset, so each eye goes through the
+//!    whole sequence. The game either asks for the offsets through its import `ffxQuery` or works
+//!    them out by itself; in that case it is made to ask.
 //!
 //! Whatever is not as expected (a format, a missing camera, a DLSS that cannot be made) puts
 //! everything back to one DLSS for both eyes, with a line in the log.
@@ -31,12 +32,17 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use windows::core::{s, Interface};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+use windows::Win32::System::Memory::{
+    VirtualProtect, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS,
+};
+use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::cam::Cam;
 use crate::capture::transition;
@@ -285,6 +291,7 @@ pub(crate) unsafe fn before(
     }
     if on {
         share_offsets();
+        make_it_ask();
     }
     let index = st.pairs.iter().position(|p| p.game == handle as usize)?;
     let reversed = match st.reversed {
@@ -552,10 +559,8 @@ impl State {
 /// the executable's import directory; the next one after ffxDispatch, 0x6793fd8). larp and VODKA
 /// put their own upscaler's function in it before the game starts.
 const IAT_FFX_QUERY: usize = 0x0679_3fe0;
-/// `ffxQueryDescUpscaleGetJitterPhaseCount` and `ffxQueryDescUpscaleGetJitterOffset` (FidelityFX
-/// API 1.x, `ffx_upscale.h`): u64 type, pointer, then for the first u32 render and display width
-/// and the i32 to write; for the second i32 index, i32 phase count and two pointers to f32.
-const QUERY_PHASE_COUNT: u64 = 0x0001_0004;
+/// `ffxQueryDescUpscaleGetJitterOffset` (FidelityFX API 1.x, `ffx_upscale.h`): u64 type, pointer,
+/// i32 index, i32 phase count and two pointers to f32.
 const QUERY_OFFSET: u64 = 0x0001_0005;
 const QUERY_OFFSET_SIZE: usize = 0x28;
 
@@ -568,6 +573,15 @@ static QUERY_TRIED: AtomicBool = AtomicBool::new(false);
 static SPLIT: AtomicBool = AtomicBool::new(false);
 /// `State::active`, or a second DLSS still to be released; to be read without the lock.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The import is ours; offsets the game asked it for; upscalings waited for the first.
+static HOOKED: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static WAITED: AtomicU64 = AtomicU64::new(0);
+/// The game was made to ask (`make_it_ask`): it is answered with its own sequence.
+static OWN_SEQUENCE: AtomicBool = AtomicBool::new(false);
+/// The last index asked for, and whether its count is on every second time round.
+static LAST_INDEX: AtomicI32 = AtomicI32::new(0);
+static SECOND_ROUND: AtomicBool = AtomicBool::new(false);
 /// Offsets handed out shared by the two frames of a pair (for the log).
 pub(crate) static SHARED: AtomicU64 = AtomicU64::new(0);
 
@@ -598,43 +612,118 @@ unsafe fn share_offsets() {
     }
     ORIG_QUERY.store(current, Ordering::SeqCst);
     if crate::hooks::write_ptr(slot, hook_query as *const () as usize) {
+        HOOKED.store(true, Ordering::SeqCst);
         log!("hook: the game's import ffxQuery (dlss_per_eye: both eyes go through all the offsets inside the pixel)");
     } else {
         log!("dlss_per_eye: the game's import ffxQuery could not be changed: the offsets inside the pixel stay as they are");
     }
 }
 
-/// The index asked for when two frames, one per eye, share an offset.
-fn shared_index(index: i32) -> i32 {
-    index.div_euclid(2)
+/// Upscalings with the setting on after which a game that has not asked for one offset works them
+/// out by itself.
+const ASKS_WITHIN: u64 = 120;
+
+/// Build 1.0.2.1, in the function that works out a frame's offset (RVA 0x28ef560; found in the
+/// executable as the one caller of ffxQuery with `QUERY_OFFSET`): a compare of a byte of the
+/// upscaler's object with 1 (and a load that leaves the flags alone), then a short `jne` to where
+/// it asks ffxQuery. With 1, as the game has it, it goes on to its own R2 sequence (`r2`) and never
+/// asks. Both ways end in the same code, with the offset stored as it is. Made to jump always, it
+/// asks for each.
+const BRANCH: usize = 0x028e_f574;
+const BRANCH_CODE: [u8; 16] = [
+    0x80, 0xB9, 0x49, 0x01, 0x00, 0x00, 0x01, // cmp byte ptr [rcx+149h], 1
+    0x8B, 0x84, 0x99, 0x10, 0x01, 0x00, 0x00, // mov eax, [rcx+rbx*4+110h]
+    0x75, 0x57, // jne
+];
+/// The `jne` in it.
+const BRANCH_JUMP: usize = 14;
+
+/// The game asks for no offsets: turns the branch above, once, so that it does.
+unsafe fn make_it_ask() {
+    if !HOOKED.load(Ordering::Relaxed)
+        || ASKED.load(Ordering::Relaxed) != 0
+        || WAITED.fetch_add(1, Ordering::Relaxed) + 1 != ASKS_WITHIN
+    {
+        return;
+    }
+    let at = GAME.load(Ordering::SeqCst) + BRANCH;
+    let code = crate::depth::mem_ok(at, BRANCH_CODE.len(), true)
+        .then(|| (at as *const [u8; BRANCH_CODE.len()]).read_unaligned());
+    if code != Some(BRANCH_CODE) {
+        log!("dlss_per_eye: the game's code for the offsets inside the pixel is not what was expected ({code:02x?}): they stay as they are");
+        return;
+    }
+    let jump = (at + BRANCH_JUMP) as *mut u8;
+    let (mut old, mut back) = (PAGE_PROTECTION_FLAGS(0), PAGE_PROTECTION_FLAGS(0));
+    if VirtualProtect(jump.cast(), 1, PAGE_EXECUTE_READWRITE, &mut old).is_err() {
+        log!("dlss_per_eye: the game's code for the offsets inside the pixel could not be changed: they stay as they are");
+        return;
+    }
+    OWN_SEQUENCE.store(true, Ordering::SeqCst);
+    // One byte (jne to jmp): whole for whoever runs it now.
+    jump.write_volatile(0xEB);
+    let _ = VirtualProtect(jump.cast(), 1, old, &mut back);
+    let _ = FlushInstructionCache(GetCurrentProcess(), Some(jump as *const c_void), 1);
+    log!("dlss_per_eye: the game worked out the offsets inside the pixel by itself; it asks for them now, and both eyes share them");
+}
+
+/// The game's own offset number `i` (pixels), as its code works it out: the R2 sequence, in single
+/// precision with one rounding for the product and the sum.
+fn r2(i: i32) -> [f32; 2] {
+    [0.754_877_6f32, 0.569_840_25].map(|step| {
+        let v = (i as f32).mul_add(step, 0.5);
+        v - v.floor() - 0.5
+    })
+}
+
+/// The offset a frame gets when the two frames of a pair, one per eye, share it. The game counts
+/// its frames from 0 to `count` less one and again: `second` says that this is every second time
+/// round, so that all `count` offsets come up in two rounds.
+fn shared_index(index: i32, count: i32, second: bool) -> i32 {
+    (index + if second { count } else { 0 }).div_euclid(2)
+}
+
+/// Whether the game's count went round between `last` and `index`.
+fn went_round(last: i32, index: i32, count: i32) -> bool {
+    last - index > count / 2
 }
 
 unsafe extern "system" fn hook_query(context: *mut c_void, desc: *mut u8) -> u32 {
     let orig: QueryFn = std::mem::transmute(ORIG_QUERY.load(Ordering::SeqCst));
-    if desc.is_null() || !SPLIT.load(Ordering::Relaxed) {
+    if desc.is_null() || desc.cast::<u64>().read_unaligned() != QUERY_OFFSET {
         return orig(context, desc);
     }
-    match desc.cast::<u64>().read_unaligned() {
-        QUERY_PHASE_COUNT => {
-            let r = orig(context, desc);
-            // The game may count its frames only up to this: twice as many, for as many per eye.
-            let out = desc.add(0x18).cast::<*mut i32>().read_unaligned();
-            if r == 0 && !out.is_null() && (1..=4096).contains(&*out) {
-                *out *= 2;
-            }
-            r
+    ASKED.fetch_add(1, Ordering::Relaxed);
+    let asked = desc.add(0x10).cast::<i32>().read_unaligned();
+    let count = desc.add(0x14).cast::<i32>().read_unaligned();
+    let mut index = asked;
+    if count > 0 {
+        // (Only the thread that builds the frame asks.)
+        if went_round(LAST_INDEX.swap(asked, Ordering::Relaxed), asked, count) {
+            SECOND_ROUND.fetch_xor(true, Ordering::Relaxed);
         }
-        QUERY_OFFSET => {
-            let mut own = [0u64; QUERY_OFFSET_SIZE / 8];
-            let own = own.as_mut_ptr().cast::<u8>();
-            std::ptr::copy_nonoverlapping(desc, own, QUERY_OFFSET_SIZE);
-            let index = own.add(0x10).cast::<i32>();
-            index.write(shared_index(index.read()));
+        if SPLIT.load(Ordering::Relaxed) {
+            index = shared_index(asked, count, SECOND_ROUND.load(Ordering::Relaxed));
             SHARED.fetch_add(1, Ordering::Relaxed);
-            orig(context, own)
         }
-        _ => orig(context, desc),
     }
+    if OWN_SEQUENCE.load(Ordering::Relaxed) {
+        let out = [0x18, 0x20].map(|at| desc.add(at).cast::<*mut f32>().read_unaligned());
+        if out.iter().all(|p| !p.is_null()) {
+            for (p, v) in out.into_iter().zip(r2(index)) {
+                p.write_unaligned(v);
+            }
+            return 0;
+        }
+    }
+    if index == asked {
+        return orig(context, desc);
+    }
+    let mut own = [0u64; QUERY_OFFSET_SIZE / 8];
+    let own = own.as_mut_ptr().cast::<u8>();
+    std::ptr::copy_nonoverlapping(desc, own, QUERY_OFFSET_SIZE);
+    own.add(0x10).cast::<i32>().write(index);
+    orig(context, own)
 }
 
 // --- NGX's parameter map (the slots are explained in depth.rs) ------------------------------------------
