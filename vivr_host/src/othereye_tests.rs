@@ -190,16 +190,16 @@ fn the_made_eye_sees_what_it_should() {
             let old = frame(0, &then, None, 7);
             let older = frame(0, &then, None, 5);
             let truth = picture(1, &want);
-            let judge = |old: Option<&Frame>| {
+            let judge = |fresh: &Frame, old: Option<&Frame>| {
                 let mut own = OtherEye::default();
                 let mut made = None;
                 run(&device, &queue, |list| {
-                    made = own.record(&device, list, &fresh, old, 0.0, IPD as f32);
+                    made = own.record(&device, list, fresh, old, 0.0, IPD as f32);
                 });
                 let made = made.expect("a picture");
                 // The same frame again: nothing is recorded, the same picture.
                 run(&device, &queue, |list| {
-                    let again = own.record(&device, list, &fresh, old, 0.0, IPD as f32);
+                    let again = own.record(&device, list, fresh, old, 0.0, IPD as f32);
                     assert_eq!(again.unwrap().tex.as_raw(), made.tex.as_raw());
                 });
                 let out = download(&device, &queue, &made.tex, READABLE);
@@ -233,16 +233,29 @@ fn the_made_eye_sees_what_it_should() {
                 assert!(hidden > 2000, "the scene hides too little");
                 (wrong, hidden, hidden_wrong, ghosts)
             };
-            let (wrong, hidden, hidden_wrong, ghosts) = judge(Some(&old));
+            let (wrong, hidden, hidden_wrong, ghosts) = judge(&fresh, Some(&old));
             assert_eq!(ghosts, 0);
             assert!(wrong * 100 < W * H, "{wrong} pixels wrong");
             assert!(hidden_wrong * 20 < hidden, "{hidden_wrong} of {hidden}");
+            // The offset inside the pixel is taken the right way round.
+            let turned = |f: &Frame| {
+                let mut f = f.clone();
+                if let Some(d) = f.depth.as_mut() {
+                    d.jitter = d.jitter.map(|j| -j);
+                }
+                f
+            };
+            let (other_way, ..) = judge(&turned(&fresh), Some(&turned(&old)));
+            assert!(
+                wrong < other_way,
+                "{wrong}, the other way round {other_way}"
+            );
             // A last picture from before the motion: the cameras say where things were.
-            let (_, _, hidden_wrong, ghosts) = judge(Some(&older));
+            let (_, _, hidden_wrong, ghosts) = judge(&fresh, Some(&older));
             assert_eq!(ghosts, 0);
             assert!(hidden_wrong * 10 < hidden, "{hidden_wrong} of {hidden}");
             // None: something plausible, and no piece of the board.
-            assert_eq!(judge(None).3, 0);
+            assert_eq!(judge(&fresh, None).3, 0);
         }
     }
 }

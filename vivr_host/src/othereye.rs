@@ -103,6 +103,12 @@ pub(crate) struct OtherEye {
 }
 
 impl OtherEye {
+    /// Gives the card's memory back (the card has finished with it: the caller's to know).
+    pub(crate) fn let_go(&mut self) {
+        self.gpu = None;
+        self.last = None;
+    }
+
     /// Why a frame was not used (once in the log each).
     fn refuse(&mut self, why: &'static str) -> Option<Warped> {
         REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -234,6 +240,7 @@ impl OtherEye {
             }
             Err(why) => {
                 self.dead = true;
+                self.let_go();
                 REFUSED.fetch_add(1, Ordering::Relaxed);
                 log!("own_other_eye: off for this run: {why}");
                 None
@@ -451,11 +458,11 @@ impl Gpu {
         let depth_format = |r: &ID3D12Resource| {
             let f = r.GetDesc().Format;
             crate::depth::depth_view_format(f)
-                .ok_or(format!("the depth has a format not read here ({})", f.0))
+                .ok_or_else(|| format!("the depth has a format not read here ({})", f.0))
         };
         let mf = motion.GetDesc().Format;
         let mf = crate::depth::motion_view_format(mf)
-            .ok_or(format!("the motion has a format not read here ({})", mf.0))?;
+            .ok_or_else(|| format!("the motion has a format not read here ({})", mf.0))?;
         // (With no last picture its place in the table still needs something: this one's.)
         let old = then.unwrap_or(now);
         let ours = Self::formats(format);
@@ -496,18 +503,12 @@ impl Gpu {
             );
         }
         // The pictures' own state is for pixel shaders only.
-        let mut sources = vec![now.color, now.depth, motion];
-        if let Some(o) = then {
-            sources.extend([o.color, o.depth]);
-        }
-        let turn = |to_us: bool| -> Vec<D3D12_RESOURCE_BARRIER> {
-            let pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            let (from, to) = if to_us {
-                (pixel, READABLE)
-            } else {
-                (READABLE, pixel)
-            };
-            sources.iter().map(|r| transition(r, from, to)).collect()
+        let pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        let turn = |from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES| {
+            list.ResourceBarrier(&[now.color, now.depth, motion].map(|r| transition(r, from, to)));
+            if let Some(o) = then {
+                list.ResourceBarrier(&[o.color, o.depth].map(|r| transition(r, from, to)));
+            }
         };
         let write = |i: usize| {
             transition(
@@ -523,9 +524,8 @@ impl Gpu {
                 READABLE,
             )
         };
-        let mut before = turn(true);
-        before.extend([write(0), write(1)]);
-        list.ResourceBarrier(&before);
+        turn(pixel, READABLE);
+        list.ResourceBarrier(&[write(0), write(1)]);
         list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
         list.SetComputeRootSignature(&self.root);
         list.SetComputeRootDescriptorTable(0, self.heap.GetGPUDescriptorHandleForHeapStart());
@@ -552,9 +552,8 @@ impl Gpu {
         go(2);
         list.ResourceBarrier(&[done(3), write(4)]);
         go(3);
-        let mut after = turn(false);
-        after.push(done(4));
-        list.ResourceBarrier(&after);
+        list.ResourceBarrier(&[done(4)]);
+        turn(READABLE, pixel);
         Ok(())
     }
 }

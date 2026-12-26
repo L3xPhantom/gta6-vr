@@ -11,13 +11,14 @@
 // Depth is reversed (near / distance): 0 is the sky.
 //
 // How step 1 picks the depth and the motion for a pixel (the surface its colour is of, never a mix
-// over an edge) is adapted from larp-vr's pd_prepare.inl v0.9.31 (GPL-3.0,
+// over an edge), and how it places a point with the last picture's camera when the motion does not
+// lead there, are adapted from larp-vr's pd_prepare.inl v0.9.31 (GPL-3.0,
 // github.com/egaliTechnology/larp-vr). The rest is our own.
 
 cbuffer C : register(b0) {
     uint2 active;        // the part of the depth and the motion that is drawn
     uint2 size;          // the picture
-    float2 jitter;       // the offset inside the pixel (depth pixels)
+    float2 jitter;       // a point is in the depth at its place plus this (depth pixels)
     float2 old_jitter;   // the last picture's
     float2 motion_scale; // the motion's units to depth pixels
     float shift;         // pixels to the side for a point at the near plane
@@ -63,7 +64,7 @@ bool joined(float a, float b) { return abs(a - b) <= 0.03 * max(a, b); }
 void guide_cs(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
     float2 ratio = float2(size) / float2(active);
-    float2 at = (float2(id.xy) + 0.5) / ratio - jitter - 0.5;
+    float2 at = (float2(id.xy) + 0.5) / ratio + jitter - 0.5;
     int2 base = int2(floor(at));
     float2 f = at - float2(base);
     int2 last = int2(active) - 1;
@@ -86,7 +87,7 @@ void guide_cs(uint3 id : SV_DispatchThreadID) {
         float3 mine = frame_px(int2(id.xy));
         float best = 1e9;
         [unroll] for (int j = 0; j < 4; j++) {
-            int2 c = inside(int2((float2(t[j]) + 0.5 + jitter) * ratio));
+            int2 c = inside(int2((float2(t[j]) + 0.5 - jitter) * ratio));
             float3 d = abs(frame_px(c) - mine);
             float score = dot(d, float3(0.25, 0.5, 0.25)) + 0.025 * (1 - w[j]);
             if (w[j] > 0 && score < best) { best = score; owner = j; }
@@ -206,7 +207,7 @@ float2 moved(int2 p) {
 }
 
 int2 old_texel(float2 p) {
-    return clamp(int2(floor((p + 0.5) * float2(active) / float2(size) - old_jitter)), int2(0, 0), int2(active) - 1);
+    return clamp(int2(floor((p + 0.5) * float2(active) / float2(size) + old_jitter)), int2(0, 0), int2(active) - 1);
 }
 float old_z(float2 p) { return old_depth.Load(int3(old_texel(p), 0)); }
 // The nearest and the farthest around a place of the last picture.

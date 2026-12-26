@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANG
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use crate::capture::Frame;
 use crate::log;
@@ -1328,23 +1328,30 @@ impl Renderer {
         other: Option<&Frame>,
         stereo: &Stereo,
     ) -> Option<(usize, crate::afw::Warped, bool)> {
+        let cfg = crate::config::get();
+        if !cfg.own_other_eye && self.completed() >= self.afw_busy {
+            self.own.let_go();
+        }
         if !(stereo.pure && stereo.afw_baseline > 0.0) {
             return None;
         }
         let e = drawn_for(frame.eye)?;
         // One list with the plugin's work on the card at a time (a short wait, else not now).
         if self.completed() < self.afw_busy {
-            if self
+            // (0.5.62) A wait before this one that gave up leaves its event to come: put out first,
+            // and what counts is the fence.
+            let _ = ResetEvent(self.event);
+            let told = self
                 .read_fence
-                .SetEventOnCompletion(self.afw_busy, self.event)
-                .is_err()
+                .SetEventOnCompletion(self.afw_busy, self.event);
+            if told.is_err()
                 || WaitForSingleObject(self.event, 20) != WAIT_OBJECT_0
+                || self.completed() < self.afw_busy
             {
                 crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return None;
             }
         }
-        let cfg = crate::config::get();
         let mut warped = None;
         if cfg.own_other_eye {
             warped = self.own.record(
