@@ -167,7 +167,11 @@ unsafe extern "system" fn hook_load_library_ex_w(
         });
     }
     let module = orig(name, file, flags);
-    if let (Some(load), Some((stamp, size))) = (load, pe_id(module as usize)) {
+    // A load that failed has nothing to show (and no headers to read).
+    let id = (!module.is_null())
+        .then(|| pe_id(module as usize))
+        .flatten();
+    if let (Some(load), Some((stamp, size))) = (load, id) {
         let game = (stamp, size) == (game::TIMESTAMP, game::SIZE_OF_IMAGE);
         crate::guarded("the wait for the runtime's patcher", || {
             load.ends((module as usize, size), game);
