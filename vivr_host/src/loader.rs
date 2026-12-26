@@ -158,8 +158,8 @@ unsafe extern "system" fn hook_load_library_ex_w(
     flags: u32,
 ) -> *mut c_void {
     let orig: LoadLibraryExW = std::mem::transmute(ORIG_LOAD_LIBRARY_EX_W.load(Ordering::SeqCst));
-    // (0.5.61) The runtime's patcher does not touch the game while it is being loaded, and nobody
-    // else does (neither we nor, as it is this thread that would, the runtime) until it is done.
+    // (0.5.61) The runtime's patcher sees the game only once it is loaded, and nobody else touches
+    // it (neither we nor, as it is this thread that would, the runtime) until the patcher is done.
     let mut load = None;
     if !DONE.load(Ordering::SeqCst) {
         crate::guarded("the look for the runtime's patcher", || {
@@ -167,11 +167,11 @@ unsafe extern "system" fn hook_load_library_ex_w(
         });
     }
     let module = orig(name, file, flags);
-    if let Some(load) = load {
-        // SAFETY: a module of this process, just loaded.
-        let game = !module.is_null()
-            && pe_id(module as usize) == Some((game::TIMESTAMP, game::SIZE_OF_IMAGE));
-        crate::guarded("the wait for the runtime's patcher", || load.ends(game));
+    if let (Some(load), Some((stamp, size))) = (load, pe_id(module as usize)) {
+        let game = (stamp, size) == (game::TIMESTAMP, game::SIZE_OF_IMAGE);
+        crate::guarded("the wait for the runtime's patcher", || {
+            load.ends((module as usize, size), game);
+        });
     }
     if !module.is_null() && !DONE.load(Ordering::SeqCst) {
         check(module as usize);
