@@ -417,8 +417,9 @@ pub(crate) fn game_mapped(base: usize) {
                 ((base + IAT_CREATE_DEVICE_1_0_2_1) as *const usize).read_volatile()
             });
             if bound {
-                // (0.5.61) Not while the runtime still writes the slots around it: whoever puts
-                // the page's protection back first would make the other's write a fault.
+                // (0.5.61) Later than the runtime's writes to the slots around it, in all
+                // likelihood: whoever puts the page's protection back first would make the other's
+                // write a fault. (The hook above has taken the slot by then, if there is one.)
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 take_create_device(base);
             }

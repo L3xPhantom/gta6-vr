@@ -105,19 +105,42 @@ unsafe fn rd<T: Copy>(base: usize, off: usize) -> T {
 }
 
 /// Replaces the program's import `dll!name` with `hook`; returns what was there.
+///
+/// Only the first slot of that name: a program linked from several import libraries can have more
+/// (see [`patch_imports`]).
 pub(crate) unsafe fn patch_import(dll: &str, name: &str, hook: usize) -> Option<usize> {
-    let base = GetModuleHandleW(None).ok()?.0 as usize;
+    let slot = *import_slots(dll, name).first()?;
+    let old = slot.read_volatile();
+    write_ptr(slot, hook).then_some(old)
+}
+
+/// As [`patch_import`], in every slot of that name; returns what was in the first and how many
+/// were changed.
+pub(crate) unsafe fn patch_imports(dll: &str, name: &str, hook: usize) -> Option<(usize, usize)> {
+    let slots = import_slots(dll, name);
+    let old = slots.first()?.read_volatile();
+    let done = slots.iter().filter(|s| write_ptr(**s, hook)).count();
+    (done > 0).then_some((old, done))
+}
+
+/// The slots of the program's import table for `dll!name`.
+unsafe fn import_slots(dll: &str, name: &str) -> Vec<*mut usize> {
+    let mut slots = Vec::new();
+    let Ok(program) = GetModuleHandleW(None) else {
+        return slots;
+    };
+    let base = program.0 as usize;
     if rd::<u16>(base, 0) != 0x5A4D {
-        return None;
+        return slots;
     }
     let nt = base + rd::<u32>(base, 0x3C) as usize;
     if rd::<u32>(nt, 0) != 0x0000_4550 || rd::<u16>(nt, 24) != 0x20B {
-        return None;
+        return slots;
     }
     // The optional header (PE32+) starts at nt + 24; its data directories at + 112; imports: #1.
     let import_rva = rd::<u32>(nt, 24 + 112 + 8) as usize;
     if import_rva == 0 {
-        return None;
+        return slots;
     }
     let mut desc = base + import_rva;
     loop {
@@ -125,7 +148,7 @@ pub(crate) unsafe fn patch_import(dll: &str, name: &str, hook: usize) -> Option<
         let name_rva = rd::<u32>(desc, 12) as usize;
         let first_thunk = rd::<u32>(desc, 16) as usize;
         if name_rva == 0 && first_thunk == 0 {
-            return None;
+            return slots;
         }
         let dll_name = CStr::from_ptr((base + name_rva) as *const i8).to_string_lossy();
         if dll_name.eq_ignore_ascii_case(dll) && original_first_thunk != 0 {
@@ -138,9 +161,7 @@ pub(crate) unsafe fn patch_import(dll: &str, name: &str, hook: usize) -> Option<
                 if entry >> 63 == 0 {
                     let by_name = base + (entry as usize & 0x7FFF_FFFF) + 2;
                     if CStr::from_ptr(by_name as *const i8).to_bytes() == name.as_bytes() {
-                        let slot = (base + first_thunk + 8 * i) as *mut usize;
-                        let old = slot.read_volatile();
-                        return write_ptr(slot, hook).then_some(old);
+                        slots.push((base + first_thunk + 8 * i) as *mut usize);
                     }
                 }
                 i += 1;

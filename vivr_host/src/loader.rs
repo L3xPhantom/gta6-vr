@@ -143,6 +143,7 @@ pub(crate) fn install() {
         Some(old) => {
             ORIG_LOAD_LIBRARY_EX_W.store(old, Ordering::SeqCst);
             log!("loader: waiting for the game's executable (import kernel32.dll!LoadLibraryExW of {})", crate::logger::exe_name());
+            crate::patcher::install();
         }
         None => {
             log!("loader: {} does not import kernel32.dll!LoadLibraryExW: looking for the game among the loaded modules instead", crate::logger::exe_name());
@@ -157,21 +158,22 @@ unsafe extern "system" fn hook_load_library_ex_w(
     flags: u32,
 ) -> *mut c_void {
     let orig: LoadLibraryExW = std::mem::transmute(ORIG_LOAD_LIBRARY_EX_W.load(Ordering::SeqCst));
-    // (0.5.61) Nobody writes to the game while the runtime's patcher does: neither we nor, as it is
-    // this thread that would, the runtime.
-    let mut patcher = None;
+    // (0.5.61) The runtime's patcher does not touch the game while it is being loaded, and nobody
+    // else does (neither we nor, as it is this thread that would, the runtime) until it is done.
+    let mut load = None;
     if !DONE.load(Ordering::SeqCst) {
         crate::guarded("the look for the runtime's patcher", || {
-            patcher = crate::patcher::look();
+            load = crate::patcher::load_begins();
         });
     }
     let module = orig(name, file, flags);
+    if let Some(load) = load {
+        // SAFETY: a module of this process, just loaded.
+        let game = !module.is_null()
+            && pe_id(module as usize) == Some((game::TIMESTAMP, game::SIZE_OF_IMAGE));
+        crate::guarded("the wait for the runtime's patcher", || load.ends(game));
+    }
     if !module.is_null() && !DONE.load(Ordering::SeqCst) {
-        if let Some(patcher) = &patcher {
-            if pe_id(module as usize) == Some((game::TIMESTAMP, game::SIZE_OF_IMAGE)) {
-                crate::guarded("the wait for the runtime's patcher", || patcher.wait());
-            }
-        }
         check(module as usize);
     }
     module
