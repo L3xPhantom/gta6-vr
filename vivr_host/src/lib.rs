@@ -44,6 +44,7 @@ mod othereye;
 mod pace;
 mod pad;
 mod padmap;
+mod patcher;
 mod phoneb;
 mod render;
 mod rumble;
