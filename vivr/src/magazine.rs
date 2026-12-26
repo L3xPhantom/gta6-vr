@@ -686,13 +686,14 @@ unsafe fn read_gun(
     let part = part.map(|(k, at)| (k, at + on_bone));
     let hold = hold
         .map(|v| v + on_bone)
-        .filter(|v| !known.short && v.x > 0.05 && v.z.abs() < 0.08)
-        .map(|v| v.z);
-    viper::log!("vr action: {} ({hash:#010x}): {part:?}, {} bones, goes back {travel:.3} m; the left hand at {hold:?}", known.name, slide.len());
+        .filter(|v| !known.short && v.x > 0.05 && v.z.abs() < 0.08);
+    let (hold, hold_x) = (hold.map(|v| v.z), hold.map(|v| v.x));
+    viper::log!("vr action: {} ({hash:#010x}): {part:?}, {} bones, goes back {travel:.3} m; the left hand at {hold:?}, {hold_x:?} along", known.name, slide.len());
     let info = Info {
         part,
         travel,
         hold,
+        hold_x,
         load: None,
         mouth: None,
     };

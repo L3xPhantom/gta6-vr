@@ -55,6 +55,17 @@ const SHORTEST_M: f32 = 0.15;
 /// Guns with an upright handle for the left hand: how far behind the muzzle and below its line
 /// the middle of it is (m; from pictures of the game, 26-12-2026).
 const HANDLES: [(u32, f32, f32); 2] = [(0x7115_d13a, -0.005, 0.04), (0x3b20_9582, 0.04, 0.05)];
+/// The palm holds a long gun at least this far ahead of where a magazine is brought to it.
+const PAST_MAG_M: f32 = 0.06;
+/// ...and this near the middle of a pump, to work it.
+const ON_PUMP_M: f32 = 0.05;
+/// At least this much of a gun can be held.
+const HOLD_SPAN_M: f32 = 0.08;
+/// Just taken, the place held goes along with the hand until the hand moves along the gun slower
+/// than this (m/s) for this long, or this long at most (us).
+const SETTLED_M_S: f32 = 0.12;
+const SETTLED_US: u64 = 150_000;
+const SETTLE_US: u64 = 1_500_000;
 /// The palm is this far to its left.
 const HANDLE_SIDE_M: f32 = 0.03;
 /// The left palm sits this far below the barrel's line (towards the grip's side).
@@ -148,6 +159,11 @@ pub struct State {
     pub long: bool,
     pub at: f32,
     pub time_us: u64,
+    /// Just taken (when; 0: the hand has settled), how fast the hand goes along (m/s) and since
+    /// when it has been slow.
+    pub taken_us: u64,
+    pub speed: f32,
+    pub slow_us: u64,
     /// The virtual stock (stock.rs): its setting, the ped's axes in the world, and the filter.
     pub level: u32,
     pub axes: Option<[Vec3; 3]>,
@@ -161,10 +177,40 @@ impl State {
         long: false,
         at: 0.0,
         time_us: 0,
+        taken_us: 0,
+        speed: 0.0,
+        slow_us: 0,
         level: 0,
         axes: None,
         stock: Stock::NEW,
     };
+
+    /// The hand has just taken a long gun at `at`.
+    fn take(&mut self, at: f32, long: bool, now_us: u64) {
+        (self.at, self.long) = (at, long);
+        (self.taken_us, self.speed, self.slow_us) = (now_us.max(1), 0.0, now_us);
+    }
+
+    /// (0.9.189) A hand on its way along the gun, as after it brought a magazine, takes hold where
+    /// it stops and not where it first came near: held there, it hung behind the controller until
+    /// this let go. `at`: how far along the hand is now.
+    fn settle(&mut self, at: f32, now_us: u64, dt_us: u64) {
+        if self.taken_us == 0 || dt_us == 0 {
+            return;
+        }
+        let dt = dt_us as f32 / 1.0e6;
+        let part = dt / (dt + 0.05);
+        self.speed += ((at - self.at) / dt - self.speed) * part;
+        self.at = at;
+        if self.speed.abs() > SETTLED_M_S {
+            self.slow_us = now_us;
+        }
+        if now_us.saturating_sub(self.slow_us) > SETTLED_US
+            || now_us.saturating_sub(self.taken_us) > SETTLE_US
+        {
+            self.taken_us = 0;
+        }
+    }
 }
 
 /// What one call did, for the counts.
@@ -300,6 +346,10 @@ struct Laid {
     long: bool,
     /// It does by an upright handle: how far along from the muzzle (below 0).
     handle: Option<f32>,
+    /// Where along it the left palm may hold it (from the muzzle, below 0), and whether that is
+    /// its pump.
+    span: (f32, f32),
+    pump: bool,
     /// From the line of the gun's bone to where the left palm holds it.
     low: Vec3,
     /// Where the left palm brings the magazine, when the gun's model says so (0.9.183).
@@ -339,6 +389,15 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
         action::load(hash).map(on_it),
         action::mouth(hash).map(on_it),
     );
+    let pump = action::part(hash)
+        .filter(|v| v.0 == Kind::Pump)
+        .map(|v| v.1.x - gun.len);
+    let span = hold_span(
+        reach,
+        pump,
+        action::load(hash).map(|v| v.x - gun.len),
+        action::hold_x(hash).map(|x| x - gun.len),
+    );
     (muzzle.is_finite() && reach.is_finite()).then_some((
         Laid {
             muzzle,
@@ -349,6 +408,8 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
             reach,
             long,
             handle: handle.map(|h| -h.1),
+            span,
+            pump: pump.is_some(),
             low,
             load,
             mouth,
@@ -357,10 +418,24 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
     ))
 }
 
+/// Where along a long gun, from its muzzle (below 0), the left palm may hold it: ahead of the right
+/// hand; on its `pump`; ahead of where it brings a magazine (`load`), the gun's own place for that
+/// hand (`hold`) always among it. (0.9.189: the hand that had just put a magazine in took hold
+/// right there, by the trigger guard, and stayed.)
+fn hold_span(reach: f32, pump: Option<f32>, load: Option<f32>, hold: Option<f32>) -> (f32, f32) {
+    let (lo, hi) = (-reach + HOLD_FROM_M, -HOLD_TO_M);
+    if let Some(at) = pump.filter(|v| *v > lo && *v < hi) {
+        return ((at - ON_PUMP_M).max(lo), (at + ON_PUMP_M).min(hi));
+    }
+    let past = load.map_or(lo, |v| v + PAST_MAG_M);
+    let most = hold.map_or(hi, |v| v - 0.02).min(hi - HOLD_SPAN_M);
+    (past.min(most).max(lo), hi)
+}
+
 /// How far along a long gun from its muzzle (below 0) the left palm holds it, nearest to `at`.
 fn along(l: &Laid, at: f32) -> f32 {
     l.handle
-        .unwrap_or_else(|| crate::within(at, -l.reach + HOLD_FROM_M, -HOLD_TO_M))
+        .unwrap_or_else(|| crate::within(at, l.span.0, l.span.1))
 }
 
 /// Where the left palm would hold the gun, from where its controller is: on a long gun the
@@ -439,15 +514,17 @@ pub fn arrange(
         };
         if want && !st.held {
             let (_, at, long) = hold_place(laid, *left_palm);
-            st.at = at;
-            st.long = long;
+            st.take(at, long, now_us);
             done.took = true;
         } else if want && st.long != (laid.long) {
             // The gun's length was read anew (dosmanos4: taken while the rifle still read short,
             // the left hand stayed cupping the right one): hold it as what it is now.
             let (_, at, long) = hold_place(laid, *left_palm);
-            st.at = at;
-            st.long = long;
+            st.take(at, long, now_us);
+        } else if want && turning && !laid.pump && laid.handle.is_none() {
+            // (The gun turns to the hand: how far from the right palm it is says how far along.)
+            let far = (*left_palm - laid.palm).length() - laid.reach;
+            st.settle(along(laid, far), now_us, dt);
         }
     }
     if st.held && !want {
@@ -1290,6 +1367,57 @@ mod tests {
         assert!(!at(&mut m, 0.1, false, 0.3) && !m.carried);
         assert!(!at(&mut m, 0.8, false, 0.05));
         assert_eq!((m.fetches, m.inserts), (3, 2));
+    }
+
+    #[test]
+    fn a_long_gun_is_held_ahead_of_its_magazine() {
+        // Nothing known: ahead of the right hand.
+        let near = |a: (f32, f32), b: (f32, f32)| {
+            assert!(
+                (a.0 - b.0).abs() < 1.0e-4 && (a.1 - b.1).abs() < 1.0e-4,
+                "{a:?}"
+            );
+        };
+        near(hold_span(0.59, None, None, None), (-0.47, -0.04));
+        near(
+            hold_span(0.59, None, Some(-0.44), Some(-0.25)),
+            (-0.38, -0.04),
+        );
+        // The gun's own place for the hand can always be held, and some of any gun.
+        near(
+            hold_span(0.59, None, Some(-0.30), Some(-0.32)),
+            (-0.34, -0.04),
+        );
+        near(hold_span(0.30, None, Some(-0.10), None), (-0.12, -0.04));
+        // A magazine behind the right hand (a bullpup) changes nothing.
+        near(hold_span(0.59, None, Some(-0.75), None), (-0.47, -0.04));
+        // By its pump.
+        near(
+            hold_span(0.68, Some(-0.30), Some(-0.55), None),
+            (-0.35, -0.25),
+        );
+    }
+
+    #[test]
+    fn the_hold_goes_along_until_the_hand_stops() {
+        let mut st = State::NEW;
+        st.held = true;
+        st.take(-0.38, true, 1);
+        let (mut now, mut at) = (1u64, -0.38f32);
+        for _ in 0..20 {
+            now += 20_000;
+            at += 0.008;
+            st.settle(at, now, 20_000);
+        }
+        assert!(st.taken_us != 0 && (st.at + 0.22).abs() < 1.0e-3);
+        for _ in 0..20 {
+            now += 20_000;
+            st.settle(at, now, 20_000);
+        }
+        assert_eq!(st.taken_us, 0);
+        // Settled: it stays there.
+        st.settle(at + 0.05, now + 20_000, 20_000);
+        assert!((st.at + 0.22).abs() < 1.0e-3);
     }
 
     #[test]
