@@ -139,18 +139,19 @@ pub(crate) fn load_begins() -> Option<Load> {
 
 impl Load {
     /// After the load of `module` (its base and its size): shows it to the patcher and, if it is
-    /// the game, waits for the patcher to end. Not under the loader lock.
-    pub(crate) fn ends(self, (base, size): (usize, u32), game: bool) {
+    /// the game, waits for the patcher to end. Not under the loader lock. Returns whether this is
+    /// the game with nobody else writing to it.
+    pub(crate) fn ends(self, (base, size): (usize, u32), game: bool) -> bool {
         if size > SHOWN_SIZE.load(Ordering::SeqCst) {
             SHOWN_SIZE.store(size, Ordering::SeqCst);
             SHOWN.store(base, Ordering::SeqCst);
         }
         if !game {
-            return;
+            return false;
         }
         let Some(thread) = &self.0 else {
             log!("loader: no patcher of the runtime's to wait for (none is needed at the game's own output sizes)");
-            return;
+            return true;
         };
         let start = Instant::now();
         // SAFETY: a handle of ours, opened for this, and so good after the thread's end.
@@ -162,6 +163,7 @@ impl Load {
         } else {
             log!("loader: the runtime's patcher of the game has not ended in {us} us ({:#x}): not waited for any more (the game may close at the start)", ended.0);
         }
+        ended == WAIT_OBJECT_0
     }
 }
 

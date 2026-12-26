@@ -718,6 +718,7 @@ mod tests {
         let (c, _, bad) = parse("puredark = si\npuredark_baseline = 0,064\n");
         assert!(c.puredark && (c.puredark_baseline - 0.064).abs() < 1e-6 && bad.is_empty());
         assert!(parse("dlss_per_eye = true\n").0.dlss_per_eye && !parse("").0.dlss_per_eye);
+        assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
             parse("direccion_paso = \"cabeza\"").0.move_dir,

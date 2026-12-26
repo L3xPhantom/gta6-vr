@@ -10,10 +10,12 @@
 //!
 //! The call that draws the object goes through a few instructions of ours: while the allocator is
 //! not ready it is left out, as the game itself does while the object does not exist, and the next
-//! frame tries again. Setting `start_fixes`.
+//! frame tries again. The other caller of the same function (game+0x17BF82E) asks it for nothing
+//! from that memory (dl = 0) and is left alone. Setting `start_fixes`; like the patcher's
+//! part of it, only where our loader has its hook of the program's `LoadLibraryExW`.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows::Win32::System::Memory::{
@@ -35,9 +37,12 @@ const CALL_AT: usize = 7;
 /// What it calls: draws the loading screen's object (rcx = object, dl = 1; no result used).
 const DRAW_RVA: usize = 0x12_2190;
 /// The renderer's temporary memory is set up: the byte that its set-up (+0xCC8170) makes 1 after
-/// all the fields the allocator (+0x31E30) reads. Nothing was found that makes it 0 again.
+/// all the fields the allocator (+0x31E30) reads; found by following the writes of the set-up in
+/// its code. Nothing was found that makes it 0 again.
 const READY_RVA: usize = 0x77A_E1C0;
 
+/// The call goes through [`stub`].
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Frames of the loading screen left without its object.
 static LEFT_OUT: AtomicU32 = AtomicU32::new(0);
 
@@ -80,9 +85,10 @@ pub(crate) fn install(base: usize) {
         base + DRAW_RVA,
         LEFT_OUT.as_ptr() as usize,
     );
-    let call = (page as i64 - (site as i64 + 5)) as i32; // within reach by `alloc_near`
-                                                         // SAFETY: a fresh page of ours; then the four bytes of a call checked above, while no code of
-                                                         // the game runs. The page and the counter (this DLL is never unloaded) stay for good.
+    // Within reach by `alloc_near`.
+    let call = (page as i64 - (site as i64 + 5)) as i32;
+    // SAFETY: a fresh page of ours; then the four bytes of a call checked above, while no code of
+    // the game runs. The page and the counter (this DLL is never unloaded) stay for good.
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
         let mut old = PAGE_PROTECTION_FLAGS(0);
@@ -96,11 +102,15 @@ pub(crate) fn install(base: usize) {
         let _ = VirtualProtect(site as *const c_void, 5, old, &mut back);
         let _ = FlushInstructionCache(GetCurrentProcess(), Some(site as *const c_void), 5);
     }
+    INSTALLED.store(true, Ordering::SeqCst);
     log!("start: the loading screen waits for the renderer's memory (call at {site:#x} -> {page:#x})");
 }
 
 /// Once, when the game has come as far as its HUD.
 pub(crate) fn report() {
+    if !INSTALLED.load(Ordering::SeqCst) {
+        return;
+    }
     let n = LEFT_OUT.load(Ordering::Relaxed);
     log!("start: {n} frame(s) of the loading screen left out because the renderer's memory was not there yet{}",
         if n > 0 { " (the game would have closed)" } else { "" });
