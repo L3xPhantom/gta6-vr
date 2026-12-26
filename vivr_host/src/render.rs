@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANG
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use crate::capture::Frame;
 use crate::log;
@@ -354,7 +354,7 @@ pub(crate) fn is_linear_source(format: DXGI_FORMAT) -> bool {
 }
 
 /// A plain 2D shader view of `format`.
-fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+pub(crate) fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -455,6 +455,8 @@ pub(crate) struct Renderer {
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
     afw_busy: u64,
+    /// (0.5.62) The other eye made by us (`own_other_eye`): one list at a time too (`afw_busy`).
+    own: crate::othereye::OtherEye,
     /// The last stereo draw had its other eye made by PureDark.
     warped: bool,
 }
@@ -831,6 +833,7 @@ impl Renderer {
             ui: None,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
+            own: Default::default(),
             warped: false,
         })
     }
@@ -1325,31 +1328,52 @@ impl Renderer {
         other: Option<&Frame>,
         stereo: &Stereo,
     ) -> Option<(usize, crate::afw::Warped, bool)> {
+        let cfg = crate::config::get();
+        if !cfg.own_other_eye && self.completed() >= self.afw_busy {
+            self.own.let_go();
+        }
         if !(stereo.pure && stereo.afw_baseline > 0.0) {
             return None;
         }
         let e = drawn_for(frame.eye)?;
         // One list with the plugin's work on the card at a time (a short wait, else not now).
         if self.completed() < self.afw_busy {
-            if self
+            // (0.5.62) A wait before this one that gave up leaves its event to come: put out first,
+            // and what counts is the fence.
+            let _ = ResetEvent(self.event);
+            let told = self
                 .read_fence
-                .SetEventOnCompletion(self.afw_busy, self.event)
-                .is_err()
+                .SetEventOnCompletion(self.afw_busy, self.event);
+            if told.is_err()
                 || WaitForSingleObject(self.event, 20) != WAIT_OBJECT_0
+                || self.completed() < self.afw_busy
             {
                 crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return None;
             }
         }
-        let warped = self.afw.record(
-            &self.device,
-            &self.queue,
-            &self.list,
-            frame,
-            other,
-            stereo.bars,
-            stereo.afw_baseline,
-        );
+        let mut warped = None;
+        if cfg.own_other_eye {
+            warped = self.own.record(
+                &self.device,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
+        if warped.is_none() && cfg.puredark {
+            warped = self.afw.record(
+                &self.device,
+                &self.queue,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
         // The plugin set its own heaps and signatures: `begin`'s again.
         let a = self.next_allocator;
         let mut srv_gpu = self.srv_heap.GetGPUDescriptorHandleForHeapStart();

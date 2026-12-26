@@ -87,7 +87,7 @@ pub(crate) struct Warped {
 /// with the way between them, the picture's half size at 1 m, the shift, the near plane, and the
 /// reflections' fix (0: off). `now`: the frame's camera, `side`: the way to the other eye along
 /// its right (m), `old`: the other eye's camera. None: too far apart (a jump).
-fn between(
+pub(crate) fn between(
     now: &crate::cam::Cam,
     side: f32,
     old: &crate::cam::Cam,
@@ -145,7 +145,7 @@ fn refuse(why: &str) -> Option<Warped> {
 }
 
 /// The format the plugin works in for a picture of `format` (pd.cpp takes these three).
-fn plugin_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn plugin_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match format {
         DXGI_FORMAT_R8G8B8A8_UNORM
         | DXGI_FORMAT_R8G8B8A8_TYPELESS
@@ -410,8 +410,11 @@ impl Afw {
             // The game's frame count: consecutive frames (one per eye, in turn) warp together.
             u64::from(frame.stamp),
             &mut out,
-            depth.jitter[0].clamp(-1.0, 1.0),
-            depth.jitter[1].clamp(-1.0, 1.0),
+            // (0.5.62: a point is in the depth at its place plus DLSS's offset; pd_prepare.inl
+            // takes it off. Measured on frames kept from the game: with the sign it had, the depth
+            // was up to a pixel beside its colour.)
+            -depth.jitter[0].clamp(-1.0, 1.0),
+            -depth.jitter[1].clamp(-1.0, 1.0),
             0,
             old.as_ref().map_or_else(none, |o| o.0.as_raw()),
             old.as_ref().map_or_else(none, |o| o.1.as_raw()),
@@ -420,8 +423,8 @@ impl Afw {
             } else {
                 0.0
             },
-            old.as_ref().map_or(0.0, |o| o.2[0].clamp(-1.0, 1.0)),
-            old.as_ref().map_or(0.0, |o| o.2[1].clamp(-1.0, 1.0)),
+            old.as_ref().map_or(0.0, |o| -o.2[0].clamp(-1.0, 1.0)),
+            old.as_ref().map_or(0.0, |o| -o.2[1].clamp(-1.0, 1.0)),
             aspect,
             old.as_ref().map_or(std::ptr::null(), |o| o.3.as_ptr()),
         );

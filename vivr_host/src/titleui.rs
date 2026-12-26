@@ -412,7 +412,17 @@ pub(crate) fn game_mapped(base: usize) {
             if ORIG_CREATE_DEVICE.load(Ordering::SeqCst) != 0 {
                 return;
             }
-            take_create_device(base);
+            // SAFETY: inside the mapped image (as in `take_create_device`).
+            let bound = in_program(unsafe {
+                ((base + IAT_CREATE_DEVICE_1_0_2_1) as *const usize).read_volatile()
+            });
+            if bound {
+                // (0.5.61) Later than the runtime's writes to the slots around it, in all
+                // likelihood: whoever puts the page's protection back first would make the other's
+                // write a fault. (The hook above has taken the slot by then, if there is one.)
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                take_create_device(base);
+            }
             std::thread::sleep(std::time::Duration::from_micros(200));
         }
         if ORIG_CREATE_DEVICE.load(Ordering::SeqCst) == 0 {

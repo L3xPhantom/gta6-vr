@@ -1919,7 +1919,10 @@ impl<'a> Session<'a> {
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
-            afw_baseline: if cfg.puredark && cfg.stereo_alternate && cfg.stereo_alternate_pure {
+            afw_baseline: if (cfg.puredark || cfg.own_other_eye)
+                && cfg.stereo_alternate
+                && cfg.stereo_alternate_pure
+            {
                 if cfg.puredark_baseline > 0.0 {
                     cfg.puredark_baseline
                 } else {
@@ -2982,9 +2985,10 @@ impl<'a> Session<'a> {
                     self.shown.as_ref().map_or(0.0, |s| s.aspect)
                 );
             }
-            if cfg.puredark {
+            if cfg.puredark || cfg.own_other_eye {
                 log!(
-                    "stats: puredark: {:.1} pictures/s with the other eye made from the same frame; plugin so far: {} made, {} reused, {} not made",
+                    "stats: {}: {:.1} pictures/s with the other eye made from the same frame; so far: {} made, {} reused, {} not made",
+                    if cfg.own_other_eye { "own_other_eye" } else { "puredark" },
                     s.puredark as f32 / secs,
                     crate::afw::MADE.load(Ordering::Relaxed),
                     crate::afw::REUSED.load(Ordering::Relaxed),
