@@ -752,6 +752,7 @@ pub unsafe fn learn_head(skel: usize, head: u16) -> String {
     let n = rd::<u32>(skel + nm::SKEL_ACTIVE_BONES).min(2048);
     let buf: usize = rd(skel + nm::SKEL_BUFFER);
     let mut near = 0usize;
+    let mut not_its = 0usize;
     let mut sink = u32::MAX;
     let mut sink_dz = 0.0f32;
     if plausible(buf) && u32::from(head) < n {
@@ -776,6 +777,23 @@ pub unsafe fn learn_head(skel: usize, head: u16) -> String {
             i = i32::from(parent(i as u16));
         }
         let listed = |b: u16, c: usize| (0..c).any(|i| H_LIST[i].load(Ordering::Relaxed) == b);
+        // 0.9.189: never a hand that is at the face now. Its fingers were listed as the head's for
+        // as long as this skeleton lived, and went with the head: drawn out of the hand to it.
+        // (The primary bones all have their own place in the table above; those of the other
+        // parts may hang from the spine, up to the head, but not from an arm.)
+        let up_to_head = |m: i16| {
+            let mut i = i32::from(parent(head));
+            for _ in 0..64 {
+                if i < 0 || i as u32 >= primary {
+                    return false;
+                }
+                if i == i32::from(m) {
+                    return true;
+                }
+                i = i32::from(parent(i as u16));
+            }
+            false
+        };
         for b in 0..n as u16 {
             if count >= MAX_HEAD_BONES {
                 break;
@@ -786,6 +804,12 @@ pub unsafe fn learn_head(skel: usize, head: u16) -> String {
                 || t.z < pivot.z + NEAR_HEAD_BELOW_M
                 || listed(b, count)
             {
+                continue;
+            }
+            if u32::from(b) < primary
+                || (met_by[usize::from(b)] >= 0 && !up_to_head(met_by[usize::from(b)]))
+            {
+                not_its += 1;
                 continue;
             }
             H_LIST[count].store(b, Ordering::Relaxed);
@@ -806,7 +830,7 @@ pub unsafe fn learn_head(skel: usize, head: u16) -> String {
     H_COUNT.store(count as u32, Ordering::Relaxed);
     H_SKEL.store(skel, Ordering::Release);
     format!(
-        " | head: bone {head} (parent {p}) and {} bones below it, {hung} more of the other parts hang from it (the rest of those first meet the primary bones: {others}), and {near} more inside it, turn with the view; by part (its bones that hang from the head, the others' most usual first primary bone, its heights from the head's):{parts} {whole} more bones of parts mostly on the head go with it, {some} of parts partly on it only in the test step 4; but in the test steps 1, 3 and 4 the hidden head is put at bone {sink_s} ({sink_dz:.2} m from the head's height)",
+        " | head: bone {head} (parent {p}) and {} bones below it, {hung} more of the other parts hang from it (the rest of those first meet the primary bones: {others}), and {near} more inside it ({not_its} there now that are not its own: a hand's or the neck's, left alone), turn with the view; by part (its bones that hang from the head, the others' most usual first primary bone, its heights from the head's):{parts} {whole} more bones of parts mostly on the head go with it, {some} of parts partly on it only in the test step 4; but in the test steps 1, 3 and 4 the hidden head is put at bone {sink_s} ({sink_dz:.2} m from the head's height)",
         below - 1
     )
 }
@@ -1512,6 +1536,25 @@ mod tests {
                 head_note()
             );
             set_head(None, false, 1_000);
+            // 0.9.189: a hand at the face while the skeleton is learnt, and what a sleeve hangs
+            // from it, are not the head's; the hair's lock on the spine there is.
+            crate::body::set_key_step(0);
+            let put = |i: usize, z: f32| {
+                let o = b + (ALL + 1 + i) * size;
+                ((o + 20) as *mut f32).write_unaligned(0.0);
+                ((o + 24) as *mut f32).write_unaligned(z);
+            };
+            let now = place(3);
+            for i in [5usize, 11, 12] {
+                put(i, now.z + 0.05);
+            }
+            extra.0[12..14].copy_from_slice(&5i16.to_le_bytes());
+            let said = learn_head(s, 3);
+            let list: Vec<u16> = (0..H_COUNT.load(Ordering::Relaxed) as usize)
+                .map(|i| H_LIST[i].load(Ordering::Relaxed))
+                .collect();
+            assert!(!list.contains(&5) && !list.contains(&12), "{list:?} {said}");
+            assert!(list.contains(&11), "{list:?} {said}");
             H_SKEL.store(0, Ordering::Release);
         }
     }

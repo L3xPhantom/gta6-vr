@@ -138,7 +138,7 @@ pub fn tick(now: u64, yaw: f32, pitch: f32, shots: u32) {
             let n = SHOT_N.load(Ordering::Relaxed);
             if n <= TOLD || n % 20 == 0 {
                 viper::log!(
-                    "vr recoil: shot {n}: in the {:.2} s after it the game's camera went at most {:.2} deg sideways, {:.2} up, {:.2} down from where it was, now {:.2} sideways {:.2} up; shaking at {} of {} looks; shakes stopped so far {} (recoil_off {})",
+                    "vr recoil: shot {n}: in the {:.2} s after it the game's camera went at most {:.2} deg sideways, {:.2} up, {:.2} down from where it was, now {:.2} sideways {:.2} up; shaking at {} of {} looks; shakes stopped so far {} (recoil_off {}){}{}",
                     now.saturating_sub(open) as f32 / 1.0e6,
                     f(&AT[2]).to_degrees(),
                     f(&AT[3]).to_degrees(),
@@ -148,7 +148,9 @@ pub fn tick(now: u64, yaw: f32, pitch: f32, shots: u32) {
                     SHAKES.load(Ordering::Relaxed),
                     LOOKS.load(Ordering::Relaxed),
                     STOPPED.load(Ordering::Relaxed),
-                    if ON.load(Ordering::Relaxed) { "on" } else { "off" }
+                    if ON.load(Ordering::Relaxed) { "on" } else { "off" },
+                    note(),
+                    crate::spread::note()
                 );
             }
         }

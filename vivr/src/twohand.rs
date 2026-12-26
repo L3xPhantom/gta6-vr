@@ -79,6 +79,9 @@ pub const LET_GO_M: f32 = 0.20;
 /// A long gun held: let go once the left hand is this far along the barrel from where it took
 /// it, or further than this off the way the gun pointed in the right hand alone (cosine: 55 deg).
 const HELD_ALONG_M: f32 = 0.15;
+/// How far along the gun a hand at rest has to go for the hold to go after it, and how fast it does.
+const GONE_ON_M: f32 = 0.05;
+const FOLLOW_S: f32 = 0.05;
 const HELD_COS: f32 = 0.574;
 /// With the gun not seen for less than this while it is held, the last one seen goes on.
 const GUN_KEEP_US: u64 = 400_000;
@@ -195,13 +198,22 @@ impl State {
     /// it stops and not where it first came near: held there, it hung behind the controller until
     /// this let go. `at`: how far along the hand is now.
     fn settle(&mut self, at: f32, now_us: u64, dt_us: u64) {
-        if self.taken_us == 0 || dt_us == 0 {
+        if dt_us == 0 {
             return;
         }
+        if self.taken_us == 0 {
+            // Settled, and the hand has gone on along the gun since (it rested by the magazine it
+            // had just put in): the hold goes after it.
+            if (at - self.at).abs() < GONE_ON_M {
+                return;
+            }
+            (self.taken_us, self.slow_us) = (now_us.max(1), now_us);
+        }
+        // It goes after the hand in FOLLOW_S, so it never jumps; how far behind it is tells the
+        // hand's speed.
         let dt = dt_us as f32 / 1.0e6;
-        let part = dt / (dt + 0.05);
-        self.speed += ((at - self.at) / dt - self.speed) * part;
-        self.at = at;
+        self.speed = (at - self.at) / (dt + FOLLOW_S);
+        self.at += self.speed * dt;
         if self.speed.abs() > SETTLED_M_S {
             self.slow_us = now_us;
         }
@@ -724,6 +736,7 @@ struct Kept {
     /// The gun as the call before had it; lines told so far.
     prev_gun: Option<Gun>,
     told: u32,
+    told_at: u32,
 }
 
 static KEPT: Cell<Kept> = Cell::new(Kept {
@@ -766,6 +779,7 @@ static KEPT: Cell<Kept> = Cell::new(Kept {
     go_shot: 0,
     prev_gun: None,
     told: 0,
+    told_at: 0,
 });
 static MODE: AtomicU32 = AtomicU32::new(ON);
 static PALM: [AtomicU32; 2] = [AtomicU32::new(0x3da3_d70a), AtomicU32::new(0x3ca3_d70a)];
@@ -838,7 +852,18 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
         let slides = wants.is_some_and(|(kind, _)| kind != Kind::Pump);
         k.state.level = crate::stock::level();
         k.state.axes = axes;
+        let going = k.state.taken_us != 0;
         let (mut twist, done) = arrange(&mut k.state, now_us, hands, gun, p, if slides || k.mag.carried { OFF } else { mode });
+        if going && k.state.taken_us == 0 && k.state.held && k.state.long && k.told_at < 40 {
+            k.told_at += 1;
+            if let (Some(left), Some((l, _))) = (hands[0], hands[1].zip(gun).and_then(|(r, g)| lay(&r, &g, p))) {
+                let apart = left.turn.and_then(frame).map_or(f32::NAN, |f| (palm_of(left.wrist, &f, false, p) - l.palm).length());
+                line = Some(format!(
+                    "vr two hands: holds {:.2} m from the muzzle (from {:.2} to {:.2}); the palms {:.2} m apart, the gun reaches {:.2} m",
+                    k.state.at, l.span.0, l.span.1, apart, l.reach
+                ));
+            }
+        }
         // The shots kick the gun in the hands (kick.rs).
         let how = kick::how();
         if let (true, Some(right), Some(g)) = (how > 0.0, hands[1], gun) {
@@ -1409,15 +1434,25 @@ mod tests {
             at += 0.008;
             st.settle(at, now, 20_000);
         }
-        assert!(st.taken_us != 0 && (st.at + 0.22).abs() < 1.0e-3);
+        assert!(st.taken_us != 0 && (st.at + 0.22).abs() < 0.03);
         for _ in 0..20 {
             now += 20_000;
             st.settle(at, now, 20_000);
         }
         assert_eq!(st.taken_us, 0);
         // Settled: it stays there.
-        st.settle(at + 0.05, now + 20_000, 20_000);
-        assert!((st.at + 0.22).abs() < 1.0e-3);
+        let rest = st.at;
+        assert!((rest + 0.22).abs() < 0.01);
+        st.settle(at + 0.03, now + 20_000, 20_000);
+        assert_eq!(st.at, rest);
+        // Until the hand goes on along the gun: no jump, and it ends up at the hand.
+        for i in 0..40 {
+            now += 20_000;
+            let was = st.at;
+            st.settle(at + 0.10, now, 20_000);
+            assert!((st.at - was).abs() < 0.03, "{i}");
+        }
+        assert!(st.taken_us == 0 && (st.at + 0.12).abs() < 0.01);
     }
 
     #[test]
