@@ -111,6 +111,7 @@ mod screen;
 mod sharp;
 mod sidestep;
 mod snap;
+mod spread;
 mod stock;
 mod strafe;
 mod synced;
@@ -6202,6 +6203,8 @@ fn register(m: &mut Mod) {
     ));
     pose::set_grip_game(bool_setting(m, "grip_game", true));
     recoil::set_on(bool_setting(m, "recoil_off", true));
+    recoil::set_early(bool_setting(m, "shake_early", true));
+    spread::set_mode(f32_setting(m, "no_spread", spread::NONE as f32, 0.0, 2.0) as u32);
     // Weapons as fast as they should at every frame rate (cadence.rs, from Fire Rate Fix by lagman).
     let fire_rate = bool_setting(m, "fire_rate", true);
     cadence::set_on(fire_rate);
@@ -6418,6 +6421,11 @@ fn register(m: &mut Mod) {
                 );
                 // SAFETY: on the home thread; patches the game's functions the first time.
                 viper::log!("vr magazine: {}", unsafe { magazine::start() });
+                viper::log!(
+                    "vr bullets: spread detour: {}; camera shake detour: {}",
+                    unsafe { spread::start() },
+                    unsafe { recoil::start() }
+                );
                 start_dot(g);
                 g.notify("VR: arms test ON")
             }
@@ -7129,6 +7137,8 @@ fn register(m: &mut Mod) {
         }
         sidestep::unload();
         screen::unload();
+        spread::unload();
+        recoil::unload();
         probe::stop();
         // SAFETY: on the home thread; clears what a watch left on the threads.
         if let Some(note) = unsafe { watch::unload() } {
@@ -7270,6 +7280,11 @@ fn toggle(g: &Game<'_>, shared: &Shared) -> Result<()> {
                 );
                 // SAFETY: on the home thread; patches the game's functions the first time.
                 viper::log!("vr magazine: {}", unsafe { magazine::start() });
+                viper::log!(
+                    "vr bullets: spread detour: {}; camera shake detour: {}",
+                    unsafe { spread::start() },
+                    unsafe { recoil::start() }
+                );
                 start_dot(g);
             }
             Err(e) => viper::log!("vr arms: off: {e}"),

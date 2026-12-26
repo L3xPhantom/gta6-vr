@@ -132,6 +132,8 @@ menu > Controllers > "Weapon wheel in 3D".
   - **Shotguns and revolvers** take one round at a time.
 - **Virtual stock:** a long gun held with both hands trembles less, as with its stock at your
   shoulder. Weapons > "Virtual stock" says how much (Medium by default) or turns it off.
+- **Straight bullets:** your bullets go exactly where the gun points, with no random spread.
+  Weapons > "Straight bullets": "Not shotguns" lets their pellets spread, "Off" leaves the game's own.
 - **Rifle scopes:** with a sniper rifle, bring it up to your eye and look along it: you see
   through the scope, and the bullet goes where the cross is. Lower the rifle to leave it.
   Weapons > "Scope zoom" goes from 2 to 10 times; "Rifle scope" turns it off.
@@ -251,10 +253,10 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Recenter | Where you look becomes "ahead" (as Numpad5) |
 | Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
-| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up |
+| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
 | Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
-| Weapons | Two-handed weapons, virtual stock, rifle scope and its zoom, aim dot, kick, throw by hand, long gun on the back |
+| Weapons | Two-handed weapons, virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, long gun on the back |
 | Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one |
 
 ## Settings files

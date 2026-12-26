@@ -3,11 +3,17 @@
 //! on a shot): while VR is on, a shake of the gameplay camera is stopped as soon as it is seen
 //! (`recoil_off`, on unless set false), and what that camera did after each of the player's
 //! shots goes to the log.
+//!
+//! 0.9.189 (`shake_early`): the game's function that adds a camera shake to a camera's frame
+//! (game+0x738060) adds nothing while VR has the view, so that none is ever seen; the stop above
+//! still ends the shake itself.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use viper_rt::command::{self as raw, Args};
 use viper_rt::layout::game as cmd;
 use viper_rt::math::wrap_angle;
+
+use crate::relay::{Moved, Relay};
 
 /// How long after a shot the camera is watched.
 const WINDOW_US: u64 = 600_000;
@@ -26,6 +32,68 @@ static LAST: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static SHAKES: AtomicU32 = AtomicU32::new(0);
 static LOOKS: AtomicU32 = AtomicU32::new(0);
 
+/// `bool shake::Apply(this, f32 amount, frame)`, build 1.0.2.1; push r15, r14, rsi, rdi, rbx; sub rsp,
+/// 0x50; vmovaps [rsp+0x40], xmm8. It says whether it added anything.
+const SHAKE_RVA: u32 = 0x0073_8060;
+const SHAKE_CODE: [u8; 17] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0xC5, 0x78, 0x29, 0x44, 0x24,
+    0x40,
+];
+static SHAKE: Relay = Relay::new(
+    SHAKE_RVA,
+    &SHAKE_CODE,
+    Moved::AsIs,
+    u64::from_le_bytes(*b"VRSHAK1\0"),
+);
+static EARLY: AtomicBool = AtomicBool::new(true);
+static KEPT_OFF: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn shake_detour(this: usize, amount: f32, frame: usize) -> usize {
+    if ON.load(Ordering::Relaxed) && EARLY.load(Ordering::Relaxed) && crate::spread::is_live() {
+        KEPT_OFF.fetch_add(1, Ordering::Relaxed);
+        return 0;
+    }
+    let original = SHAKE.original();
+    if original == 0 {
+        return 0;
+    }
+    let f: unsafe extern "system" fn(usize, f32, usize) -> usize = core::mem::transmute(original);
+    f(this, amount, frame)
+}
+
+/// Puts the detour in (home thread). The text says how it went.
+///
+/// # Safety
+/// Patches the game's code the first time.
+pub unsafe fn start() -> alloc::string::String {
+    match SHAKE.install(shake_detour as *const () as usize) {
+        Ok(how) => how.into(),
+        Err(e) => alloc::format!("NOT in: {e}"),
+    }
+}
+
+pub fn unload() {
+    SHAKE.release();
+}
+
+pub fn set_early(on: bool) {
+    EARLY.store(on, Ordering::Relaxed);
+}
+
+/// For the log.
+pub fn note() -> alloc::string::String {
+    alloc::format!(
+        " | camera shakes (shake_early {}): kept off a frame {} times, stopped {}",
+        if EARLY.load(Ordering::Relaxed) {
+            "on"
+        } else {
+            "off"
+        },
+        KEPT_OFF.load(Ordering::Relaxed),
+        STOPPED.load(Ordering::Relaxed)
+    )
+}
+
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
@@ -37,6 +105,7 @@ fn f(a: &AtomicU32) -> f32 {
 /// Once a run of the timer with the VR camera on: the gameplay camera's `yaw` and `pitch`
 /// (radians) as just read, and the player's shots so far.
 pub fn tick(now: u64, yaw: f32, pitch: f32, shots: u32) {
+    crate::spread::live(now);
     // SAFETY: IS_GAMEPLAY_CAM_SHAKING is `() -> bool`, STOP_GAMEPLAY_CAM_SHAKING `(bool now)`;
     // called from the timer, as the other camera commands here.
     let shaking = unsafe { raw::call(&cmd::IS_GAMEPLAY_CAM_SHAKING, &Args::new(), 1) }.bool();

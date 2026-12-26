@@ -76,6 +76,8 @@ Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (
 
 **Culata virtual:** un arma larga sujeta con las dos manos tiembla menos, como con la culata en el hombro. En menú VR > **Weapons** > **Virtual stock** eliges cuánto (de fábrica, **Medium**) o la apagas.
 
+**Balas rectas:** las balas van justo a donde apunta el arma, sin dispersión. En menú VR > **Weapons** > **Straight bullets**, **Not shotguns** deja abrirse los perdigones de las escopetas y **Off** deja todo como en el juego.
+
 **Mira telescópica:** con un rifle de francotirador, llévalo al ojo y mira a lo largo de él. Verás por la mira, y la bala va a donde está la cruz. Baja el rifle para salir. El aumento va de 2 a 10 en menú VR > **Weapons** > **Scope zoom**, y se apaga en **Rifle scope**.
 
 ## Lanzar y coger cosas
@@ -143,10 +145,10 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Recenter | Recentrar la vista, como Num 5 |
 | Picture | Campo de visión, tamaño de imagen, 3D y pantalla plana |
 | HUD | Panel del HUD, radar en la muñeca, ocultar la cruz de apuntar y brillo |
-| Controllers | Vibración, zona muerta, tipo de giro, volante con la mano, rueda de armas en 3D y coger cosas |
+| Controllers | Vibración, zona muerta, tipo de giro, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
 | Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y anillos de ayuda |
 | Body | Calibrar, altura, largo de brazos y jugar sentado |
-| Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso, lanzar |
+| Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso y balas rectas |
 | Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba y cartuchos de uno en uno |
 
 ## Archivos de ajustes
