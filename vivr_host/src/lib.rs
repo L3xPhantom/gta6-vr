@@ -40,6 +40,7 @@ mod manifest;
 mod marks;
 mod math;
 mod oob;
+mod othereye;
 mod pace;
 mod pad;
 mod padmap;

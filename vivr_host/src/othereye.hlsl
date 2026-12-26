@@ -1,0 +1,451 @@
+// The eye the game did not draw this frame for, made from this frame (othereye.rs).
+//
+// 1. guide:   the depth at the picture's own size, and where each point was in the made eye's own
+//             last picture (from the game's motion, with the eye's shift taken out).
+// 2. edges:   the soft edge of a near thing goes with the thing; what is next to it, whose
+//             colour is mixed with it, is not used.
+// 3. scatter: every point of the frame lands where the other eye sees it; the nearest stays.
+// 4. fill:    the made picture: what landed, and where nothing did, the made eye's own last
+//             picture at the place that point had in it.
+//
+// Depth is reversed (near / distance): 0 is the sky.
+//
+// How step 1 picks the depth and the motion for a pixel (the surface its colour is of, never a mix
+// over an edge) is adapted from larp-vr's pd_prepare.inl v0.9.31 (GPL-3.0,
+// github.com/egaliTechnology/larp-vr). The rest is our own.
+
+cbuffer C : register(b0) {
+    uint2 active;        // the part of the depth and the motion that is drawn
+    uint2 size;          // the picture
+    float2 jitter;       // the offset inside the pixel (depth pixels)
+    float2 old_jitter;   // the last picture's
+    float2 motion_scale; // the motion's units to depth pixels
+    float shift;         // pixels to the side for a point at the near plane
+    uint flags;          // 1: there is a last picture, 2: the motion leads to it, 4: colours show what was used
+    float4 old_right;    // the last picture's camera seen from the made eye's (rows; w: the way there)
+    float4 old_up;
+    float4 old_back;
+    float2 extent;       // half the picture at 1 m
+    float near_plane;
+    float bar;           // the picture's black bar at each side, left out (pixels)
+    float full;          // the picture's width with them
+    float3 unused;
+};
+
+Texture2D<float>  depth     : register(t0);
+Texture2D<float4> motion    : register(t1);
+Texture2D<float4> color     : register(t2);
+Texture2D<float4> old_color : register(t3);
+Texture2D<float>  old_depth : register(t4);
+Texture2D<float>  guide     : register(t5);
+Texture2D<float2> way       : register(t6);
+Texture2D<float>  shaped    : register(t7);
+Texture2D<uint>   landed    : register(t8);
+
+RWTexture2D<float>  out_guide  : register(u0);
+RWTexture2D<float2> out_way    : register(u1);
+RWTexture2D<float>  out_shaped : register(u2);
+RWTexture2D<uint>   out_landed : register(u3);
+RWTexture2D<float4> result     : register(u4);
+
+SamplerState edge : register(s0);
+
+float3 frame_px(int2 p) { return color.Load(int3(p.x + int(bar), p.y, 0)).rgb; }
+
+int2 inside(int2 p) { return clamp(p, int2(0, 0), int2(size) - 1); }
+
+// Two depths are of one surface that goes on.
+bool joined(float a, float b) { return abs(a - b) <= 0.03 * max(a, b); }
+
+// --- 1 ---
+
+[numthreads(8, 8, 1)]
+void guide_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    float2 ratio = float2(size) / float2(active);
+    float2 at = (float2(id.xy) + 0.5) / ratio - jitter - 0.5;
+    int2 base = int2(floor(at));
+    float2 f = at - float2(base);
+    int2 last = int2(active) - 1;
+    int2 t[4];
+    float z[4], w[4];
+    float low = 1, high = 0, most = -1;
+    int owner = 0;
+    [unroll] for (int i = 0; i < 4; i++) {
+        int2 o = int2(i & 1, i >> 1);
+        t[i] = clamp(base + o, int2(0, 0), last);
+        float2 k = lerp(1 - f, f, float2(o));
+        w[i] = k.x * k.y;
+        z[i] = saturate(depth.Load(int3(t[i], 0)));
+        low = min(low, z[i]);
+        high = max(high, z[i]);
+        if (w[i] > most) { most = w[i]; owner = i; }
+    }
+    // At an edge: the surface this colour is of.
+    [branch] if (high - low > max(1e-6, high * 0.02)) {
+        float3 mine = frame_px(int2(id.xy));
+        float best = 1e9;
+        [unroll] for (int j = 0; j < 4; j++) {
+            int2 c = inside(int2((float2(t[j]) + 0.5 + jitter) * ratio));
+            float3 d = abs(frame_px(c) - mine);
+            float score = dot(d, float3(0.25, 0.5, 0.25)) + 0.025 * (1 - w[j]);
+            if (w[j] > 0 && score < best) { best = score; owner = j; }
+        }
+    }
+    float mine_z = z[owner];
+    float4 total = 0;
+    [unroll] for (int n = 0; n < 4; n++) {
+        if (abs(z[n] - mine_z) > max(1e-6, mine_z * 0.02)) continue;
+        // (The motion leads to the picture before, the other eye's: from there the eye's shift
+        // is taken out again, and what is left is how the point moved for the made eye.)
+        float2 m = motion.Load(int3(t[n], 0)).xy * motion_scale * ratio;
+        if (!all(abs(m) < float2(size))) m = float2(shift * z[n], 0);
+        total += float4(z[n], m.x - shift * z[n], m.y, 1) * w[n];
+    }
+    total /= max(total.w, 1e-6);
+    if (!(flags & 2)) {
+        // The last picture is older than the motion: as if the world stood still, and what is
+        // nearer than a metre went with the head.
+        float2 p = float2(float(id.x) + shift * total.x, id.y) + 0.5;
+        float3 v = float3((p / float2(size) * 2 - 1) * float2(extent.x, -extent.y), -1);
+        float3 q = float3(dot(old_right.xyz, v), dot(old_up.xyz, v), dot(old_back.xyz, v));
+        if (total.x < near_plane) q += float3(old_right.w, old_up.w, old_back.w) * (total.x / near_plane);
+        total.yz = 0;
+        if (-q.z > 0.1) total.yz = (0.5 + float2(0.5, -0.5) / extent * q.xy / -q.z) * float2(size) - p;
+    }
+    out_guide[id.xy] = total.x;
+    out_way[id.xy] = clamp(total.yz, -16000.0, 16000.0);
+}
+
+// --- 2 ---
+
+float4 around(int2 p, int2 corner) {
+    return guide.GatherRed(edge, (float2(p) + float2(corner)) / float2(size));
+}
+float top(float4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
+
+[numthreads(8, 8, 1)]
+void edges_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int2 p = int2(id.xy);
+    out_landed[id.xy] = 0;
+    float z = guide.Load(int3(p, 0));
+    float4 a = around(p, int2(0, 0)), b = around(p, int2(1, 0));
+    float4 c = around(p, int2(0, 1)), d = around(p, int2(1, 1));
+    float close = max(max(top(a), top(b)), max(top(c), top(d)));
+    float4 low4 = min(min(a, b), min(c, d));
+    float low = min(min(low4.x, low4.y), min(low4.z, low4.w));
+    float o = z;
+    if (close > z * 1.05 + 1e-5) {
+        o = close;
+    } else {
+        float wide = top(around(p, int2(-1, -1)));
+        wide = max(wide, top(around(p, int2(1, -1))));
+        wide = max(wide, top(around(p, int2(2, -1))));
+        wide = max(wide, top(around(p, int2(-1, 1))));
+        wide = max(wide, top(around(p, int2(2, 1))));
+        wide = max(wide, top(around(p, int2(-1, 2))));
+        wide = max(wide, top(around(p, int2(1, 2))));
+        wide = max(wide, top(around(p, int2(2, 2))));
+        if (wide > z * 1.05 + 1e-5) { out_shaped[id.xy] = -1; return; }
+    }
+    // The last bit: at a near thing's edge.
+    uint bits = asuint(o) & ~1u;
+    if (low < o * 0.95 - 1e-5) bits |= 1u;
+    out_shaped[id.xy] = asfloat(bits);
+}
+
+// --- 3 ---
+
+// Depth in the high 20 bits (never 0), the column it came from in the low 12.
+uint packed(float z, int x) { return (max(asuint(z) >> 10, 1u) << 12) | uint(x); }
+
+[numthreads(8, 8, 1)]
+void scatter_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int x = int(id.x), y = int(id.y);
+    float z0 = shaped.Load(int3(x, y, 0));
+    if (z0 < 0) return;
+    float z1 = x + 1 < int(size.x) ? shaped.Load(int3(x + 1, y, 0)) : -1;
+    float a = float(x) + shift * z0;
+    if (z1 < 0 || !joined(z0, z1)) {
+        int p = int(floor(a + 0.5));
+        if (p >= 0 && p < int(size.x)) InterlockedMax(out_landed[int2(p, y)], packed(z0, x));
+        return;
+    }
+    float b = float(x + 1) + shift * z1;
+    if (b < a) return; // the side turned away
+    int from = max(int(ceil(a)), 0), to = min(min(int(floor(b)), from + 16), int(size.x) - 1);
+    [loop] for (int q = from; q <= to; q++) {
+        float t = b > a ? saturate((float(q) - a) / (b - a)) : 0;
+        InterlockedMax(out_landed[int2(q, y)], packed(lerp(z0, z1, t), x));
+    }
+}
+
+// --- 4 ---
+
+// The depth of what landed at a point; below 0: nothing did.
+float made_z(int2 p) {
+    uint v = landed.Load(int3(p, 0));
+    return v == 0 ? -1 : asfloat((v >> 12) << 10);
+}
+
+// How what landed at a point moved since the made eye's last picture.
+float2 moved(int2 p) {
+    int2 s = int2(landed.Load(int3(p, 0)) & 4095u, p.y);
+    float z = shaped.Load(int3(s, 0));
+    float2 m = way.Load(int3(s, 0));
+    if (guide.Load(int3(s, 0)) < z * 0.97 - 1e-6) {
+        // A soft edge given to the near thing beside it: that thing's.
+        [unroll] for (int i = 0; i < 9; i++) {
+            int2 q = inside(s + int2(i % 3, i / 3) - 1);
+            if (guide.Load(int3(q, 0)) >= z * 0.999) m = way.Load(int3(q, 0));
+        }
+    }
+    return m;
+}
+
+int2 old_texel(float2 p) {
+    return clamp(int2(floor((p + 0.5) * float2(active) / float2(size) - old_jitter)), int2(0, 0), int2(active) - 1);
+}
+float old_z(float2 p) { return old_depth.Load(int3(old_texel(p), 0)); }
+// The nearest and the farthest around a place of the last picture.
+float2 old_range(float2 p) {
+    int2 t = old_texel(p);
+    float2 r = float2(1, 0);
+    [unroll] for (int i = 0; i < 9; i++) {
+        float z = old_depth.Load(int3(clamp(t + int2(i % 3, i / 3) - 1, int2(0, 0), int2(active) - 1), 0));
+        r = float2(min(r.x, z), max(r.y, z));
+    }
+    return r;
+}
+// The same, and a ring wider: a soft edge or a thin twig reaches past its depth.
+float2 old_wide(float2 p) {
+    int2 t = old_texel(p);
+    float2 r = old_range(p);
+    [unroll] for (int i = 0; i < 8; i++) {
+        int2 o = i < 4 ? int2(i & 1 ? 2 : -2, i & 2 ? 2 : -2) : (i < 6 ? int2(i & 1 ? 2 : -2, 0) : int2(0, i & 1 ? 2 : -2));
+        float z = old_depth.Load(int3(clamp(t + o, int2(0, 0), int2(active) - 1), 0));
+        r = float2(min(r.x, z), max(r.y, z));
+    }
+    return r;
+}
+bool in_old(float2 p) { return (flags & 1) && all(p >= 0) && all(p <= float2(size) - 1); }
+float3 old_at(float2 p) { return old_color.SampleLevel(edge, (p + float2(0.5 + bar, 0.5)) / float2(full, size.y), 0).rgb; }
+
+// The first point to a side where something landed; -1: none.
+int side_of(int2 p, int dir) {
+    static const int STEPS[16] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448};
+    int before = 0;
+    [loop] for (int i = 0; i < 16; i++) {
+        int x = p.x + dir * STEPS[i];
+        if (x < 0 || x >= int(size.x)) return -1;
+        if (made_z(int2(x, p.y)) >= 0) {
+            int lo = before, hi = STEPS[i];
+            [loop] for (int k = 0; k < 8 && hi - lo > 1; k++) {
+                int mid = (lo + hi) / 2;
+                if (made_z(int2(p.x + dir * mid, p.y)) >= 0) hi = mid; else lo = mid;
+            }
+            return p.x + dir * hi;
+        }
+        before = STEPS[i];
+    }
+    return -1;
+}
+
+// The frame's colour at a place between two points of a line.
+float3 frame_at(int2 p) {
+    uint v = landed.Load(int3(p, 0));
+    int x = int(v & 4095u), last = int(size.x) - 1;
+    float z0 = shaped.Load(int3(x, p.y, 0)), z1 = x < last ? shaped.Load(int3(x + 1, p.y, 0)) : -1;
+    float3 c0 = frame_px(int2(x, p.y));
+    if (z1 < 0 || !joined(z0, z1)) return c0;
+    float a = shift * z0, b = 1 + shift * z1;
+    float t = b > a ? saturate((float(p.x - x) - a) / (b - a)) : 0;
+    float3 c1 = frame_px(int2(min(x + 1, last), p.y));
+    float3 d0 = frame_px(int2(max(x - 1, 0), p.y));
+    float3 d1 = frame_px(int2(min(x + 2, last), p.y));
+    // (Catmull-Rom, kept within the four: a plain mix would leave the made eye softer.)
+    float3 c = c0 + 0.5 * t * (c1 - d0 + t * (2 * d0 - 5 * c0 + 4 * c1 - d1 + t * (3 * (c0 - c1) + d1 - d0)));
+    return clamp(c, min(min(c0, c1), min(d0, d1)), max(max(c0, c1), max(d0, d1)));
+}
+
+float4 show(float3 c, float3 mark) { return float4((flags & 4) ? lerp(c, mark, 0.7) : c, 1); }
+
+[numthreads(8, 8, 1)]
+void fill_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int2 p = int2(id.xy);
+    float2 pf = float2(p);
+    int width = int(size.x);
+    float z = made_z(p);
+    bool hole = z < 0;
+    // The made eye sees more of this side of near things than the frame does: they are looked
+    // for the other way.
+    int dir = shift > 0 ? 1 : -1;
+    int toward = p.x, away = p.x;
+    int far_x = -1, other_x = -1;
+    float far_z = z;
+    [branch] if (hole) {
+        toward = side_of(p, dir);
+        away = side_of(p, -dir);
+        far_x = toward;
+        if (away >= 0) {
+            if (toward < 0) far_x = away;
+            else if (made_z(int2(away, p.y)) <= made_z(int2(toward, p.y))) { far_x = away; other_x = toward; }
+            else other_x = away;
+        }
+        far_z = far_x >= 0 ? made_z(int2(far_x, p.y)) : 0;
+        // A crack in one thing: what is at both sides.
+        [branch] if (other_x >= 0 && abs(toward - away) <= 4
+                     && abs(made_z(int2(other_x, p.y)) - far_z) <= 0.1 * far_z + 1e-5) {
+            float t = float(p.x - away) / float(toward - away);
+            result[p] = show(lerp(frame_at(int2(away, p.y)), frame_at(int2(toward, p.y)), t), float3(1, 1, 1));
+            return;
+        }
+    }
+
+    // A near thing just beside: is this a part of it that the frame does not show?
+    float near_z = -1;
+    float2 near_way = 0;
+    [branch] if (toward >= 0 && (flags & 1)) {
+        static const int NEAR[8] = {1, 3, 6, 12, 24, 48, 96, 160};
+        float need = max(far_z * 1.12, hole ? 0.0005 : 0.01);
+        int found = -1;
+        [loop] for (int i = hole ? -1 : 0; i < 8; i++) {
+            int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
+            if (x < 0 || x >= width) break;
+            if (made_z(int2(x, p.y)) > need) { found = x; break; }
+        }
+        [branch] if (found >= 0) {
+            float limit = made_z(int2(found, p.y)) * 0.85;
+            int lo = p.x, hi = found;
+            [loop] for (int k = 0; k < 9 && abs(hi - lo) > 1; k++) {
+                int mid = (lo + hi) / 2;
+                if (made_z(int2(mid, p.y)) > limit) hi = mid; else lo = mid;
+            }
+            near_z = made_z(int2(hi, p.y));
+            // (A step, not a floor or a wall that comes nearer little by little.)
+            float beside = made_z(int2(lo, p.y));
+            if (beside >= 0 && beside > near_z * 0.92) near_z = -1;
+            int2 e = int2(hi, p.y);
+            int2 e2 = inside(int2(hi + dir * 3, p.y));
+            if (abs(made_z(e2) - near_z) < 0.15 * near_z) e = e2;
+            near_way = moved(e);
+            float2 q = pf + near_way;
+            [branch] if (near_z > 0 && in_old(q)) {
+                float most = old_range(q).y;
+                bool same = most > near_z * 0.8 && most < near_z * 1.1;
+                if (same && abs(hi - p.x) > 4)
+                    same = old_z(float2((p.x + hi) * 0.5, p.y) + near_way) > near_z * 0.8;
+                if (same && (hole || old_z(q) > near_z * 0.8)) {
+                    result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
+                    return;
+                }
+            }
+        }
+    }
+
+    [branch] if (!hole) {
+        // The soft edge of a near thing is mixed with what is behind it for the frame's eye; the
+        // made eye's own last picture has it with what is behind it there.
+        int s = int(landed.Load(int3(p, 0)) & 4095u);
+        [branch] if ((asuint(shaped.Load(int3(s, p.y, 0))) & 1u) && (flags & 1)) {
+            float2 q = pf + moved(p);
+            if (in_old(q) && abs(old_range(q).y - z) < 0.12 * z + 1e-5) {
+                result[p] = show(old_at(q), float3(1, 0, 1));
+                return;
+            }
+        }
+        result[p] = float4(frame_at(p), 1);
+        return;
+    }
+
+    if (far_x < 0) { // (a line with nothing near: the frame as it is.)
+        result[p] = show(frame_px(p), float3(1, 0, 0));
+        return;
+    }
+
+    // What is behind, seen by this eye the last time.
+    float2 q = pf + moved(int2(far_x, p.y));
+    bool seen = in_old(q);
+    float2 range = seen ? old_wide(q) : float2(0, 0);
+    bool behind = seen && (range.y <= far_z * 1.06 + 1e-5 || other_x < 0);
+    bool deeper = seen && old_z(q) < far_z * 0.8;
+    if (behind && !deeper) {
+        result[p] = show(old_at(q), float3(0, 1, 0));
+        return;
+    }
+    // Next to the near thing's edge in the last picture: that edge.
+    [branch] if (near_z > 0) {
+        float2 n = pf + near_way;
+        if (in_old(n)) {
+            float2 r = old_range(n);
+            float2 wide = float2(4, 0) * float2(size) / float2(active);
+            float most = max(r.y, max(old_z(n + wide), old_z(n - wide)));
+            if (most > near_z * 0.7 && r.y < near_z * 1.1) {
+                result[p] = show(old_at(n), float3(1, 0.5, 0));
+                return;
+            }
+        }
+    }
+    // Its soft edge reaches a little into what is behind: from just beside, then.
+    [branch] if (seen && !deeper) {
+        float2 unit = float2(size) / float2(active);
+        [loop] for (int b = 0; b < 8; b++) {
+            float2 by = float2(b & 2 ? 0 : (b & 1 ? -1 : 1), b & 2 ? (b & 1 ? -1 : 1) : 0) * unit * (b < 4 ? 3 : 5);
+            if (!in_old(q + by)) continue;
+            float2 r = old_wide(q + by);
+            if (r.y <= far_z * 1.06 + 1e-5 && r.x >= far_z * 0.8) {
+                result[p] = show(old_at(q + by), float3(0.5, 1, 0.5));
+                return;
+            }
+        }
+    }
+    // Something else was there: with the motion of something as far as it.
+    [branch] if (seen) {
+        static const int FAR[8] = {1, 4, 8, 16, 32, 64, 128, 256};
+        float want = old_z(q);
+        float limit = other_x >= 0 ? made_z(int2(other_x, p.y)) * 1.03 : 1;
+        [loop] for (int turn = 0; turn < 2; turn++) {
+            float best = 1e9;
+            int2 pick = int2(-1, -1);
+            [loop] for (int k = 0; k < 32; k++) {
+                int r = FAR[k >> 2];
+                int2 c = p;
+                switch (k & 3) {
+                case 0: c.x = far_x + (far_x > p.x ? r : -r); break;
+                case 1: c.x = other_x + (far_x > p.x ? -r : r); if (other_x < 0) c.x = -1; break;
+                case 2: c.y -= r; break;
+                default: c.y += r; break;
+                }
+                if (any(c < 0) || any(c >= int2(size))) continue;
+                float cz = made_z(c);
+                if (cz < 0) continue;
+                float off = abs(cz - want) / max(want, 1e-6);
+                float score = off * 200 + float(r) * 0.5;
+                if (off < 0.15 && score < best) { best = score; pick = c; }
+            }
+            if (pick.x < 0) break;
+            float2 o = pf + moved(pick);
+            if (!in_old(o)) break;
+            float there = old_z(o);
+            if (abs(there - made_z(pick)) < 0.15 * there && there <= limit) {
+                result[p] = show(old_at(o), float3(0, 1, 1));
+                return;
+            }
+            want = there;
+        }
+    }
+    if (behind) {
+        result[p] = show(old_at(q), float3(0, 0.6, 0));
+        return;
+    }
+    // Never seen by this eye: what is next to the hole on the far side, mirrored.
+    int out_dir = far_x > p.x ? 1 : -1;
+    int m = far_x + out_dir * (abs(far_x - p.x) + 1);
+    if (m < 0 || m >= width || made_z(int2(m, p.y)) < 0 || abs(made_z(int2(m, p.y)) - far_z) > 0.1 * far_z) {
+        m = far_x;
+    }
+    result[p] = show(frame_at(int2(m, p.y)), float3(1, 0, 0));
+}

@@ -1316,4 +1316,4 @@ impl Gpu {
 
 #[cfg(test)]
 #[path = "eyedlss_tests.rs"]
-mod tests;
+pub(crate) mod tests;

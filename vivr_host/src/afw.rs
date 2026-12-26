@@ -87,7 +87,7 @@ pub(crate) struct Warped {
 /// with the way between them, the picture's half size at 1 m, the shift, the near plane, and the
 /// reflections' fix (0: off). `now`: the frame's camera, `side`: the way to the other eye along
 /// its right (m), `old`: the other eye's camera. None: too far apart (a jump).
-fn between(
+pub(crate) fn between(
     now: &crate::cam::Cam,
     side: f32,
     old: &crate::cam::Cam,
@@ -145,7 +145,7 @@ fn refuse(why: &str) -> Option<Warped> {
 }
 
 /// The format the plugin works in for a picture of `format` (pd.cpp takes these three).
-fn plugin_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn plugin_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match format {
         DXGI_FORMAT_R8G8B8A8_UNORM
         | DXGI_FORMAT_R8G8B8A8_TYPELESS

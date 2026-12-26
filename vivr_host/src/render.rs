@@ -354,7 +354,7 @@ pub(crate) fn is_linear_source(format: DXGI_FORMAT) -> bool {
 }
 
 /// A plain 2D shader view of `format`.
-fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+pub(crate) fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -455,6 +455,8 @@ pub(crate) struct Renderer {
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
     afw_busy: u64,
+    /// (0.5.62) The other eye made by us (`own_other_eye`): one list at a time too (`afw_busy`).
+    own: crate::othereye::OtherEye,
     /// The last stereo draw had its other eye made by PureDark.
     warped: bool,
 }
@@ -831,6 +833,7 @@ impl Renderer {
             ui: None,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
+            own: Default::default(),
             warped: false,
         })
     }
@@ -1341,15 +1344,29 @@ impl Renderer {
                 return None;
             }
         }
-        let warped = self.afw.record(
-            &self.device,
-            &self.queue,
-            &self.list,
-            frame,
-            other,
-            stereo.bars,
-            stereo.afw_baseline,
-        );
+        let cfg = crate::config::get();
+        let mut warped = None;
+        if cfg.own_other_eye {
+            warped = self.own.record(
+                &self.device,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
+        if warped.is_none() && cfg.puredark {
+            warped = self.afw.record(
+                &self.device,
+                &self.queue,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
         // The plugin set its own heaps and signatures: `begin`'s again.
         let a = self.next_allocator;
         let mut srv_gpu = self.srv_heap.GetGPUDescriptorHandleForHeapStart();

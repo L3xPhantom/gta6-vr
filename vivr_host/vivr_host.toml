@@ -108,6 +108,10 @@ stereo_alternate_pure = false
 # With alternate eyes: a DLSS for each eye, so hair and the edges of near things do not smear.
 # Takes more of the card's memory. Only with DLSS as the upscaler.
 dlss_per_eye = false
+# With both: the other eye of every frame is made by this mod from the game's own depth and motion,
+# for smoother movement and whole edges round the gun, the hands and the cars. Goes before puredark,
+# and needs no other file.
+own_other_eye = false
 # With both: PureDark's AFW add-on makes the other eye of every frame, for smoother movement. Needs
 # PDAFWPlugin.dll beside this file (not included: it is not ours).
 puredark = false

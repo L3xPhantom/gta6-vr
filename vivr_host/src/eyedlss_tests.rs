@@ -1,7 +1,7 @@
 use super::*;
 
 /// A camera at `place` (world, Z up) turned `yaw` to the left and `pitch` up (radians).
-fn camera(place: [f64; 3], yaw: f64, pitch: f64) -> Cam {
+pub(crate) fn camera(place: [f64; 3], yaw: f64, pitch: f64) -> Cam {
     let (sy, cy, sp, cp) = (yaw.sin(), yaw.cos(), pitch.sin(), pitch.cos());
     let (right, ahead, up) = (
         [cy, sy, 0.0],
@@ -28,15 +28,15 @@ fn camera(place: [f64; 3], yaw: f64, pitch: f64) -> Cam {
     c
 }
 
-const SHAPE: f64 = 1.2;
+pub(crate) const SHAPE: f64 = 1.2;
 
-fn axes(c: &Cam) -> ([[f64; 3]; 3], [f64; 3]) {
+pub(crate) fn axes(c: &Cam) -> ([[f64; 3]; 3], [f64; 3]) {
     let r = |i: usize| [0, 1, 2].map(|k| f64::from(c.m[i * 4 + k]));
     ([r(0), r(1), r(2)], r(3))
 }
 
 /// Where a point of the world is in the picture (0 to 1, down), and its depth there.
-fn seen(c: &Cam, p: [f64; 3]) -> ([f64; 2], f64) {
+pub(crate) fn seen(c: &Cam, p: [f64; 3]) -> ([f64; 2], f64) {
     let (a, at) = axes(c);
     let v = a.map(|r| (0..3).map(|k| r[k] * (p[k] - at[k])).sum::<f64>());
     let t = (f64::from(c.fov_deg).to_radians() * 0.5).tan();
@@ -314,7 +314,7 @@ fn the_joined_motion_leads_to_this_eyes_last_picture() {
 }
 
 /// A 16-bit float (values the motion takes: no infinities).
-fn half(v: f32) -> u16 {
+pub(crate) fn half(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = ((b >> 16) & 0x8000) as u16;
     let e = ((b >> 23) & 0xFF) as i32 - 112;
