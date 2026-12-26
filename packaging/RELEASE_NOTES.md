@@ -50,7 +50,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 **Moving around**
 
 - **Doors by hand**: close the grip on a door and move it, or push it open.
-- **Steer by hand**: the right grip takes hold of the wheel. On a motorbike, lean your body to move the rider's weight.
+- **Steer by hand**: the right grip takes hold of the wheel (since 0.9.192 the left one too, in a car, with that hand at the wheel). On a motorbike, lean your body to move the rider's weight.
 - **Planes, helicopters and the parachute** have their own controls, and armed aircraft can shoot.
 - **Food from the chest** to your mouth gives health back, and the **radar and ammo on your left wrist** show when you look at it.
 

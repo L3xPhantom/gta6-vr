@@ -25,8 +25,6 @@
 //! and only a short press with nothing else is passed on as R3, when it is let go. While that LB
 //! (the weapon wheel) is held the right stick is the stick again: it picks in the wheel.
 
-use crate::wheel::Steer;
-
 pub const DPAD_UP: u16 = 0x0001;
 pub const DPAD_DOWN: u16 = 0x0002;
 pub const DPAD_LEFT: u16 = 0x0004;
@@ -100,17 +98,16 @@ pub struct Pad {
 /// drives with the left stick and the left hand holds the gun. A real pad's (`real`) own
 /// buttons, triggers and stick are left as they are.
 ///
-/// `wheel` (0.5.41, wheel.rs): the steering wheel is held by hand. The stick is the pedals then, and
-/// steers only when pushed to a side more than ahead or back, and further than the wheel is turned.
-/// (0.5.63) A left hand on the wheel holds no gun: its trigger does not shoot.
-pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<Steer>) -> Pad {
+/// `wheel` (0.5.41, wheel.rs): the push of the steering wheel held by hand. The stick is the pedals
+/// then, and steers only by what it is pushed more to a side than ahead or back, when that is
+/// further than the wheel is turned.
+pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<i16>) -> Pad {
     let mut out = merged;
     // The left stick's ahead and back are the pedals; the stick itself only steers.
     let pedal = |v: i32| -> u8 { ((v * 255) / 32767).clamp(0, 255) as u8 };
     // With the gun in the left hand (its grip held) the right stick, the wheel hand's, drives too
     // (the one pushed further), so the thumb does not move the aim; it does not turn the view then.
-    let left_steers = wheel.is_some_and(|w| w.hands[0]);
-    let gun = quest.buttons & LEFT_SHOULDER != 0 && !left_steers;
+    let gun = quest.buttons & LEFT_SHOULDER != 0;
     let (lx, ly) = if gun {
         (out.rx, out.ry) = (real.rx, real.ry);
         further((quest.lx, quest.ly), (quest.rx, quest.ry))
@@ -119,8 +116,16 @@ pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<Steer>) -> Pad {
     };
     let y = i32::from(ly);
     let lx = match wheel {
-        Some(w) if i32::from(lx).abs() <= y.abs().max(i32::from(w.push).abs()) => w.push,
-        _ => lx,
+        Some(push) => {
+            let x = i32::from(lx);
+            let past = (x.abs() - y.abs()).max(0);
+            if past > i32::from(push).abs() {
+                (past * x.signum()) as i16
+            } else {
+                push
+            }
+        }
+        None => lx,
     };
     out.rt = real.rt.max(pedal(y));
     out.lt = real.lt.max(pedal(-y));
@@ -135,7 +140,7 @@ pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<Steer>) -> Pad {
     // and the right one, at the wheel, has the handbrake (A; it was RB before, which shoots).
     // The left grip is the mod's (it takes the gun in the hand, holster.rs): LB, the game's aim,
     // keeps the game from shooting while it is held.
-    let fire = quest.lt > 128 && !left_steers;
+    let fire = quest.lt > 128;
     let handbrake = quest.rt > 128;
     let shoulders = LEFT_SHOULDER | RIGHT_SHOULDER;
     out.buttons = (out.buttons & !shoulders) | (real.buttons & shoulders);
@@ -146,6 +151,14 @@ pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<Steer>) -> Pad {
         out.buttons |= A;
     }
     out
+}
+
+/// (0.5.63) The controllers' pad while the left grip is the steering wheel's (wheel.rs): that hand
+/// holds no gun, and its trigger does not shoot.
+pub fn no_gun(mut quest: Pad) -> Pad {
+    quest.buttons &= !LEFT_SHOULDER;
+    quest.lt = 0;
+    quest
 }
 
 /// With the phone out: the direction pad's bit for a stick (only the way it is pushed most);
@@ -822,21 +835,34 @@ mod tests {
     #[test]
     fn with_the_wheel_in_the_hands_the_stick_is_the_pedals() {
         let none = Pad::default();
-        let by = |push: i16, hands: [bool; 2]| Some(Steer { push, hands });
         // The thumb pushes ahead a little askew: gas, and the wheel steers alone.
         let q = Pad {
             lx: 6000,
             ly: 30000,
             ..none
         };
-        let d = drive(q, q, none, by(-2000, [true, true]));
+        let d = drive(q, q, none, Some(-2000));
         assert_eq!((d.lx, d.ly, d.lt), (-2000, 0, 0));
         assert!(d.rt > 230);
-        assert_eq!(drive(q, q, none, by(0, [false, true])).lx, 0);
+        assert_eq!(drive(q, q, none, Some(0)).lx, 0);
         // Pushed to a side it steers, further than the wheel is turned.
         let q = Pad { lx: 20000, ..none };
-        assert_eq!(drive(q, q, none, by(-9000, [false, true])).lx, 20000);
-        assert_eq!(drive(q, q, none, by(-25000, [false, true])).lx, -25000);
+        assert_eq!(drive(q, q, none, Some(-9000)).lx, 20000);
+        assert_eq!(drive(q, q, none, Some(-25000)).lx, -25000);
+        // From the pedals to a side it steers little by little.
+        for (lx, steers) in [
+            (20000, -3000),
+            (22900, -3000),
+            (24000, 4000),
+            (32000, 12000),
+        ] {
+            let q = Pad {
+                lx,
+                ly: 20000,
+                ..none
+            };
+            assert_eq!(drive(q, q, none, Some(-3000)).lx, steers);
+        }
         // The left hand on the wheel: no gun, so no shot, and the right stick turns the view.
         let q = Pad {
             buttons: LEFT_SHOULDER,
@@ -845,18 +871,18 @@ mod tests {
             ry: 20000,
             ..none
         };
-        let d = drive(q, q, none, by(500, [true, false]));
+        let d = drive(q, no_gun(q), none, Some(500));
         assert_eq!(
             (d.buttons, d.lx, d.rx, d.ry, d.rt),
             (0, 500, 9000, 20000, 0)
         );
         // The right one alone on it, the gun in the left: it shoots, the right stick drives.
-        let d = drive(q, q, none, by(500, [false, true]));
+        let d = drive(q, q, none, Some(500));
         assert_eq!((d.buttons, d.lx, d.rx), (RIGHT_SHOULDER, 500, 0));
         assert!(d.rt > 150);
         // A real pad's stick pushed further still steers.
         let real = Pad { lx: -30000, ..none };
-        let d = drive(real, none, real, by(500, [true, true]));
+        let d = drive(real, none, real, Some(500));
         assert_eq!(d.lx, -30000);
     }
 

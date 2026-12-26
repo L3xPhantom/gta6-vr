@@ -1534,7 +1534,8 @@ impl<'a> Session<'a> {
                 grips: [hands[0].grip, hands[1].grip],
             }
         };
-        pad::set_wheel(self.wheel.step(&steering, Instant::now()));
+        let held = self.wheel.step(&steering, Instant::now());
+        pad::set_wheel(held, self.wheel.left_is_wheels());
         if self.wheel.left_is_wheels() {
             hands[0].grip = 0.0;
         }

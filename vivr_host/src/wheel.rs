@@ -27,6 +27,8 @@ const OPEN: f32 = 0.4;
 /// Whose the left grip is (the wheel's or the gun's) is settled from here on, before the mod takes
 /// it for closed (0.6, holster.rs).
 const SETTLED: f32 = 0.5;
+/// Away from the wheel this long with the hands closed (a menu, a pause), it is straight again.
+const STRAIGHT_AFTER: Duration = Duration::from_secs(10);
 /// The buzz in a hand that takes hold.
 const BUZZ: f32 = 0.35;
 const BUZZ_FOR: Duration = Duration::from_millis(45);
@@ -79,6 +81,8 @@ pub(crate) struct Wheel {
     held: Option<Held>,
     closed: [bool; 2],
     left: Left,
+    /// Since when the player does not drive, the hands still closed on the wheel.
+    away: Option<Instant>,
     buzz: [Option<Instant>; 2],
 }
 
@@ -120,6 +124,13 @@ impl Held {
             self.middle[1] += d[1] * k;
             self.middle[2] += self.right[1] * d[0] * k;
         }
+    }
+
+    /// A hand takes hold or lets go: what the wheel was turned past its end is forgotten, or hand
+    /// over hand it would wind up and have to be unwound.
+    fn unwind(&mut self) {
+        let end = FULL_DEG.to_radians();
+        self.turned = self.turned.clamp(-end, end);
     }
 
     /// The hands moved: the wheel with them.
@@ -172,10 +183,6 @@ impl Wheel {
         } else {
             self.left
         };
-        if !seen.driving {
-            self.held = None;
-            return None;
-        }
         let hands = seen
             .hands
             .map(|h| h.filter(|h| h.iter().all(|v| v.is_finite())));
@@ -185,12 +192,24 @@ impl Wheel {
                     h.on[k] = false;
                     h.at[k] = None;
                     h.line = None;
+                    h.unwind();
                 }
             }
             if h.on == [false; 2] {
                 self.held = None;
             }
         }
+        // A menu or a hitch in between: the closed hands have it again after that, as it was.
+        if !seen.driving {
+            let h = self.held.as_mut()?;
+            (h.at, h.line) = ([None; 2], None);
+            let since = *self.away.get_or_insert(at);
+            if at.duration_since(since) > STRAIGHT_AFTER {
+                h.turned = 0.0;
+            }
+            return None;
+        }
+        self.away = None;
         for k in [1, 0] {
             let may = k == 1 || self.left == Left::Wheel;
             if !self.closed[k] || was[k] || !may {
@@ -200,6 +219,7 @@ impl Wheel {
                 (Some(h), hand) => {
                     h.on[k] = true;
                     h.at[k] = None;
+                    h.unwind();
                     if let (Some(_), Some(l), Some(r)) = (hand, hands[0], hands[1]) {
                         h.both(l, r);
                     }
@@ -396,6 +416,66 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_in_between_leaves_it_in_the_hands() {
+        let w = &mut Wheel::default();
+        both(w, [-90.0, 90.0], [false; 2]);
+        both(w, [-90.0, 90.0], [true; 2]);
+        near(both(w, [-60.0, 120.0], [true; 2]), 30.0);
+        let now = Instant::now();
+        let mut seen = Seen {
+            driving: false,
+            left_there: false,
+            head: HEAD,
+            hands: [rim(-70.0, 0.19), rim(110.0, 0.19)],
+            grips: [1.0; 2],
+        };
+        assert_eq!(w.step(&seen, now), None);
+        assert!(w.left_is_wheels());
+        seen.driving = true;
+        let s = w.step(&seen, now);
+        near(s, 30.0);
+        assert_eq!(s.unwrap().hands, [true; 2]);
+        // Opened meanwhile, it is let go of.
+        seen.driving = false;
+        w.step(&seen, now);
+        seen.grips = [0.0; 2];
+        w.step(&seen, now);
+        (seen.driving, seen.left_there) = (true, true);
+        seen.grips = [1.0; 2];
+        assert_eq!(w.step(&seen, now).unwrap().push, 0);
+        // And long away, straight.
+        seen.hands = [rim(-40.0, 0.19), rim(140.0, 0.19)];
+        near(w.step(&seen, now), 30.0);
+        seen.driving = false;
+        w.step(&seen, now);
+        let later = now + STRAIGHT_AFTER + BUZZ_FOR;
+        w.step(&seen, later);
+        seen.driving = true;
+        assert_eq!(w.step(&seen, later).unwrap().push, 0);
+    }
+
+    #[test]
+    fn hand_over_hand_does_not_wind_it_up() {
+        let w = &mut Wheel::default();
+        both(w, [-90.0, 90.0], [false; 2]);
+        both(w, [-90.0, 90.0], [true; 2]);
+        for _ in 0..3 {
+            // The right pulls down and lets go, the left holds meanwhile, the right takes it up.
+            for d in [30.0, 60.0] {
+                both(w, [d - 90.0, d + 90.0], [true; 2]);
+            }
+            both(w, [-30.0, 90.0], [true, false]);
+            both(w, [-30.0, 90.0], [true; 2]);
+            both(w, [-90.0, 90.0], [false, true]);
+            both(w, [-90.0, 90.0], [true; 2]);
+        }
+        assert_eq!(both(w, [-90.0, 90.0], [true; 2]).unwrap().push, 32767);
+        // Straightened by as much as the whole turn, not by three times that.
+        both(w, [-130.0, 50.0], [true; 2]);
+        near(both(w, [-170.0, 10.0], [true; 2]), 0.0);
+    }
+
+    #[test]
     fn at_ten_to_two_they_turn_it_as_much_as_they_move() {
         // How high the middle is stays a guess there; the line between the hands needs none.
         let w = &mut Wheel::default();
@@ -449,7 +529,7 @@ mod tests {
         assert_eq!(w.step(&seen, now).unwrap().hands, [true, false]);
         assert_eq!(w.with_buzz([0.0; 2], now), [BUZZ, 0.0]);
         assert_eq!(w.with_buzz([0.0; 2], now + BUZZ_FOR), [0.0; 2]);
-        // Pulled away closed it still holds it; out of the vehicle the grip stays kept until open.
+        // Pulled away closed it still holds it; not driving the grip stays kept until open.
         seen.left_there = false;
         assert!(w.step(&seen, now).is_some());
         seen.driving = false;

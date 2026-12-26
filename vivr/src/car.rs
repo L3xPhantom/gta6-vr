@@ -166,6 +166,12 @@ pub fn in_frame(b: [Vec3; 3], v: Vec3) -> Vec3 {
     b[0] * v.x + b[1] * v.y + b[2] * v.z
 }
 
+/// `v` in the view's frame `b`, in the axes of the ped in the seat (`ped`): what the view was turned
+/// from the vehicle's front (getting in) or leans less than it (`veh_tilt`) does not count there.
+pub fn on_seat(b: [Vec3; 3], ped: [Vec3; 3], v: Vec3) -> Vec3 {
+    to_frame(ped, in_frame(b, v))
+}
+
 /// World `v` in the frame `b`'s axes.
 pub fn to_frame(b: [Vec3; 3], v: Vec3) -> Vec3 {
     Vec3::new(v.dot(b[0]), v.dot(b[1]), v.dot(b[2]))
@@ -458,6 +464,25 @@ mod tests {
         left_hand(rim, 1_600_000);
         left_hand(None, 1_620_000);
         assert_eq!(flags(1_620_000), 0);
+    }
+
+    #[test]
+    fn the_wheel_is_where_it_is_on_a_slope_and_with_the_view_turned() {
+        let rim = Vec3::new(0.0, 0.50, -0.17);
+        for pitch in [-0.45, 0.0, 0.45] {
+            let r = Rotation {
+                pitch,
+                roll: 0.2,
+                yaw: 1.0,
+            };
+            let ped = basis_of(r);
+            // The view as the vehicle: what the player sees there is there.
+            assert!(near(on_seat(ped, ped, rim), rim));
+            // The view still turned from the front by 0.6: the wheel is that much to a side of it.
+            let view = turn_in_frame(ped, 0.6);
+            let seen = to_frame(view, in_frame(ped, rim));
+            assert!(!near(seen, rim) && near(on_seat(view, ped, seen), rim));
+        }
     }
 
     #[test]

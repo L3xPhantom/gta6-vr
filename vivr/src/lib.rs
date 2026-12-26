@@ -3843,14 +3843,7 @@ impl Frame {
 
     /// 0.9.192: whether the left controller is at the steering wheel (car.rs), for the host: its grip
     /// takes the wheel there, and the gun anywhere else.
-    fn left_at_wheel(
-        &mut self,
-        now_us: u64,
-        t: Target,
-        hands: Option<Hands>,
-        pose: Option<Pose>,
-        (body_yaw, body_pitch): (f32, f32),
-    ) {
+    fn left_at_wheel(&mut self, now_us: u64, t: Target, hands: Option<Hands>, pose: Option<Pose>) {
         let at = hands
             .and_then(|h| h.pos[0])
             .zip(pose.filter(|p| p.flags & FLAG_POSITION != 0))
@@ -3858,8 +3851,15 @@ impl Frame {
             .filter(|_| t.drives && !vrmenu::is_open())
             .map(|((h, p), b)| {
                 let from_head = [h[0] - p.pos[0], h[1] - p.pos[1], h[2] - p.pos[2]];
-                let v = headset_to_world(from_head, body_yaw, body_pitch, self.center_yaw);
-                self.car_lean + car::to_frame(b, v) * self.scales().1
+                let v = turn(-self.center_yaw, xr_to_game(from_head)) * self.scales().1;
+                let lean = if self.config.head_position && self.verify.ok() {
+                    self.car_lean
+                } else {
+                    Vec3::new(0.0, 0.0, 0.0)
+                };
+                // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+                let axes = unsafe { viper_rt::engine::basis(t.ped) };
+                car::on_seat(b, axes, lean + v)
             });
         // The first times it comes there are logged, with the game's own hands to compare.
         if car::left_hand(at, now_us) && self.wheel_notes < WHEEL_NOTES {
@@ -3897,7 +3897,7 @@ impl Frame {
         ) {
             ArmPause::Vehicle => {
                 let hands = self.hands.read(now_us / 1000);
-                self.left_at_wheel(now_us, t, hands, pose, (body_yaw, body_pitch));
+                self.left_at_wheel(now_us, t, hands, pose);
                 holster::in_car(now_us, self.hands.grip(0).filter(|_| !ride::flying(now_us)));
                 self.arm_paused[0] += 1;
                 pose::set_goals(now_us, [None; 2], [None; 2]);
@@ -3928,7 +3928,7 @@ impl Frame {
             let h = hands.as_ref()?;
             Some((h.pos[k]?[1], h.buttons[k]?.grip))
         });
-        self.left_at_wheel(now_us, t, hands, pose, (body_yaw, body_pitch));
+        self.left_at_wheel(now_us, t, hands, pose);
         if core::mem::take(&mut self.hands.just_opened) {
             self.arm_note.get_or_insert_with(|| {
                 String::from("vr arms: shared hands block opened (host 0.3 or later)")
@@ -3957,11 +3957,16 @@ impl Frame {
             // to the window left the hand with the gun behind.
             let eyes = match self.veh_frame {
                 Some(b) if !t.on_foot && cfg.head_position && self.verify.ok() => {
-                    eyes + car::to_frame(axes, car::in_frame(b, self.car_lean))
+                    eyes + car::on_seat(b, axes, self.car_lean)
                 }
                 _ => eyes,
             };
-            let world = |v: [f32; 3]| headset_to_world(v, body_yaw, body_pitch, self.center_yaw);
+            // And the view leans with the vehicle on a slope: the hands with it.
+            let frame = self.veh_frame.filter(|_| !t.on_foot);
+            let world = |v: [f32; 3]| match frame {
+                Some(b) => car::in_frame(b, turn(-self.center_yaw, xr_to_game(v))),
+                None => headset_to_world(v, body_yaw, body_pitch, self.center_yaw),
+            };
             for (k, goal) in goals.iter_mut().enumerate() {
                 let Some(at) = h.pos[k] else { continue };
                 let grip = world([at[0] - p.pos[0], at[1] - p.pos[1], at[2] - p.pos[2]]);

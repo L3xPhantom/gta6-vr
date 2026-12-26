@@ -128,6 +128,8 @@ struct Shared {
     hand_turn: Option<(f32, Instant)>,
     /// (0.5.41) The wheel in the hands (wheel.rs): the stick's push it stands for, and when.
     wheel: Option<(Steer, Instant)>,
+    /// (0.5.63) The left grip is the wheel's (also in a menu, until it opens): not the gun's.
+    left_steers: bool,
     /// For the log: the room step's push was given (mod 0.9.107).
     stepped: bool,
     /// For the log: the stick walks where the left hand points, and when that was last logged.
@@ -275,9 +277,10 @@ pub(crate) fn at_wheel() -> bool {
     shared().told(crate::shm::GAME_AT_WHEEL)
 }
 
-/// The wheel held in the hands (`None`: let go of).
-pub(crate) fn set_wheel(x: Option<Steer>) {
+/// The wheel held in the hands (`None`: let go of), and whether the closed left grip is its own.
+pub(crate) fn set_wheel(x: Option<Steer>, left: bool) {
     let mut s = shared();
+    s.left_steers = left;
     let held = x.map_or([false; 2], |x| x.hands);
     if held != s.wheel.map_or([false; 2], |(x, _)| x.hands) {
         log!(
@@ -319,6 +322,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     menu_rest: false,
     hand_turn: None,
     wheel: None,
+    left_steers: false,
     stepped: false,
     hand_walk: false,
     hand_walk_logged: None,
@@ -603,7 +607,12 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 && s.seated();
             if driving {
                 let wheel = s.wheel.filter(|(_, at)| at.elapsed() < STRAFE_STALE);
-                merged = crate::padmap::drive(merged, quest, real, wheel.map(|(x, _)| x));
+                let hands = if s.left_steers {
+                    crate::padmap::no_gun(quest)
+                } else {
+                    quest
+                };
+                merged = crate::padmap::drive(merged, hands, real, wheel.map(|(x, _)| x.push));
                 // (0.5.40) LB and RB asked for with the right stick pressed.
                 merged.buttons |= quest.chord;
                 // On a bike the mod sends the body's lean: the stick's ahead and back are free.
@@ -643,7 +652,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 log!(
                     "pad: {}",
                     if driving {
-                        "in a vehicle: the left stick drives (ahead gas, back brake), left grip = the gun (the mod), left trigger = RB (shoot), right trigger = A (handbrake)"
+                        "in a vehicle: the left stick drives (ahead gas, back brake), left grip = the gun (the mod) or, at the wheel, the wheel, left trigger = RB (shoot), right trigger = A (handbrake)"
                     } else {
                         "out of the vehicle: the triggers and grips are as on foot again"
                     }
