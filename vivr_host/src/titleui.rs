@@ -1022,6 +1022,7 @@ unsafe fn redirect(list: This, t: &Targets, draw: Draw, first: u32, first_instan
             ours.height,
             ours.format
         );
+        crate::loadscreen::report();
     }
     true
 }
@@ -1146,6 +1147,7 @@ unsafe fn take_plane(planes: &[Plane]) -> Option<usize> {
     PLANE_NOW.store(k + 1, Ordering::Release);
     if n == 1 {
         log!("ui: the first HUD plane was handed over");
+        crate::loadscreen::report();
     }
     (panel_shown() && crate::config::get().ui_panel).then_some(picture)
 }

@@ -184,6 +184,9 @@ pub(crate) struct Config {
     /// (0.5.14) Without larp's patch: this DLL takes the HUD itself (`titleui`), on any
     /// larp-based runtime (VODKA...). false = off (the HUD stays in the picture).
     pub ui_capture: bool,
+    /// (0.5.61, 0.5.64) Two faults of the runtime and of the game that close it now and then as it
+    /// starts are kept from happening (`patcher.rs`, `loadscreen.rs`). Read at the start.
+    pub start_fixes: bool,
     /// The panel: metres in front of the head, its width in metres, metres up (negative: down)
     /// from the eyes' height.
     pub ui_distance: f32,
@@ -271,6 +274,7 @@ impl Config {
         dlss_per_eye: false,
         ui_panel: true,
         ui_capture: true,
+        start_fixes: true,
         ui_distance: 1.5,
         ui_width: 1.4,
         ui_height: -0.05,
@@ -547,6 +551,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "ui_panel" | "panel_hud" => parse_bool(v).map(|x| c.ui_panel = x).is_some(),
             "ui_capture" | "hud_propio" => parse_bool(v).map(|x| c.ui_capture = x).is_some(),
+            "start_fixes" => parse_bool(v).map(|x| c.start_fixes = x).is_some(),
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
@@ -687,6 +692,7 @@ pub(crate) fn load(first: bool) {
         c.square_turn_ms
     );
     crate::log!("settings (0.5.60): dlss_per_eye={}", c.dlss_per_eye);
+    crate::log!("settings (0.5.64): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
 }
 

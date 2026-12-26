@@ -17,7 +17,7 @@
 //! The main thread maps the game with the `LoadLibraryExW` that our loader hooks. So the patcher is
 //! shown (hook of the program's `VirtualQuery`, for its thread only) no memory but the module that
 //! load has given back, and the main thread is held there until the patcher has ended.
-//! `VIVR_PATCHER=0` turns all of it off. Without the program's `LoadLibraryExW` import (the
+//! `start_fixes = false` turns all of it off. Without the program's `LoadLibraryExW` import (the
 //! loader's fallback) nothing of it is done.
 
 use std::ffi::c_void;
@@ -58,13 +58,13 @@ static SHOWN_SIZE: AtomicU32 = AtomicU32::new(0);
 static ORIG_VIRTUAL_QUERY: AtomicUsize = AtomicUsize::new(0);
 
 fn enabled() -> bool {
-    !std::env::var("VIVR_PATCHER").is_ok_and(|v| matches!(v.trim(), "0" | "no" | "off" | "false"))
+    crate::config::get().start_fixes
 }
 
 /// From `DllMain`, once the loader has its hook of `LoadLibraryExW`.
 pub(crate) fn install() {
     if !enabled() {
-        log!("loader: the runtime's patcher of the game is left alone (VIVR_PATCHER=0)");
+        log!("loader: the runtime's patcher of the game is left alone (start_fixes = false)");
         return;
     }
     let orig = original_virtual_query();

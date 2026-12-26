@@ -35,6 +35,7 @@ mod holster;
 mod hooks;
 mod larpui;
 mod loader;
+mod loadscreen;
 mod logger;
 mod manifest;
 mod marks;
