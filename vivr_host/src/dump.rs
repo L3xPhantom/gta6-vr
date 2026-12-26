@@ -23,10 +23,11 @@ use crate::log;
 /// Presents left in which a picture with depth is waited for (0: no dump asked for).
 static ARMED: AtomicU32 = AtomicU32::new(0);
 static OUT: Mutex<Option<PathBuf>> = Mutex::new(None);
-/// A pair asked for (`viper_vr_host.dump2`: two pictures in a row, into subfolders a and b, for
-/// alternate-eye stereo): pictures still to take after the one being taken (0: a single dump).
+/// Pictures in a row asked for (`vivr_host.dump2`: into subfolders a, b and c, for alternate-eye
+/// stereo; three, so that each eye is the later one in two of them): pictures still to take after
+/// the one being taken (0: a single dump).
 static PAIR_LEFT: AtomicU32 = AtomicU32::new(0);
-/// Which picture of the pair is being taken (0: not a pair, 1 the first, 2 the second).
+/// Which of them is being taken (0: a single dump, 1 the first...).
 static PAIR_AT: AtomicU32 = AtomicU32::new(0);
 
 const TRIES: u32 = 240;
@@ -60,7 +61,7 @@ pub(crate) fn poll(presents: u64) {
         return;
     };
     let _ = std::fs::remove_file(&ask);
-    PAIR_LEFT.store(u32::from(is_pair), Ordering::Relaxed);
+    PAIR_LEFT.store(if is_pair { 2 } else { 0 }, Ordering::Relaxed);
     PAIR_AT.store(u32::from(is_pair), Ordering::Relaxed);
     let folder = text.trim().trim_start_matches('\u{feff}').trim_matches('"');
     let out = if folder.is_empty() {
@@ -89,7 +90,7 @@ pub(crate) struct Pending {
     aspect: f32,
     /// The eye the mod drew it for (0 none, 1 left, 2 right).
     eye: u8,
-    /// In a pair: 1 the first (subfolder a), 2 the second (b); 0 not a pair.
+    /// Of pictures in a row: 1 the first (subfolder a), 2 the second (b)...; 0 a single one.
     pair_at: u32,
 }
 
@@ -202,10 +203,11 @@ pub(crate) unsafe fn record(
         crate::cam::lookup(count)
     );
     let pair_at = PAIR_AT.load(Ordering::Relaxed);
-    if PAIR_LEFT.load(Ordering::Relaxed) > 0 {
+    let more = PAIR_LEFT.load(Ordering::Relaxed);
+    if more > 0 {
         // The next picture is taken too.
-        PAIR_LEFT.store(0, Ordering::Relaxed);
-        PAIR_AT.store(2, Ordering::Relaxed);
+        PAIR_LEFT.store(more - 1, Ordering::Relaxed);
+        PAIR_AT.store(pair_at + 1, Ordering::Relaxed);
         ARMED.store(TRIES, Ordering::Relaxed);
     } else {
         PAIR_AT.store(0, Ordering::Relaxed);
@@ -260,6 +262,7 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
     let out = match p.pair_at {
         1 => out.join("a"),
         2 => out.join("b"),
+        3 => out.join("c"),
         _ => out,
     };
     let spawned = std::thread::Builder::new().name("vivr_host dump".into()).spawn(move || {

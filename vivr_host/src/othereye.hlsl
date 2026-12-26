@@ -234,6 +234,24 @@ float2 old_wide(float2 p) {
 bool in_old(float2 p) { return (flags & 1) && all(p >= 0) && all(p <= float2(size) - 1); }
 float3 old_at(float2 p) { return old_color.SampleLevel(edge, (p + float2(0.5 + bar, 0.5)) / float2(full, size.y), 0).rgb; }
 
+// Whether a near thing goes on, in the last picture, from its edge (`from`, as far as `z`) to `to`:
+// its hidden side can lie much farther than its edge (a gun held up to the eye), but the way there
+// has no step, and what is behind it has one. `floor_z`: what is behind.
+bool goes_on(float2 from, float2 to, float z, float floor_z) {
+    float len = length(to - from);
+    int steps = clamp(int(ceil(len * 0.5)), 1, 24);
+    float now = z;
+    [loop] for (int i = 1; i <= steps; i++) {
+        float2 r = old_range(lerp(from, to, float(i) / float(steps)));
+        // (Something nearer yet in front of it: not its own side.)
+        float next = r.y;
+        if (next > now * 1.15 && next > z * 1.15) return false;
+        if (next < now * 0.8 || next <= floor_z) return false;
+        now = min(next, z);
+    }
+    return true;
+}
+
 // The first point to a side where something landed; -1: none.
 int side_of(int2 p, int dir) {
     static const int STEPS[16] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448};
@@ -335,11 +353,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             near_way = moved(e);
             float2 q = pf + near_way;
             [branch] if (near_z > 0 && in_old(q)) {
-                float most = old_range(q).y;
-                bool same = most > near_z * 0.8 && most < near_z * 1.1;
-                if (same && abs(hi - p.x) > 4)
-                    same = old_z(float2((p.x + hi) * 0.5, p.y) + near_way) > near_z * 0.8;
-                if (same && (hole || old_z(q) > near_z * 0.8)) {
+                float behind_z = max(far_z * 1.12, near_z * 0.25);
+                bool same = goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z);
+                if (same && (hole || old_z(q) > behind_z)) {
                     result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                     return;
                 }
@@ -353,7 +369,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         int s = int(landed.Load(int3(p, 0)) & 4095u);
         [branch] if ((asuint(shaped.Load(int3(s, p.y, 0))) & 1u) && (flags & 1)) {
             float2 q = pf + moved(p);
-            if (in_old(q) && abs(old_range(q).y - z) < 0.12 * z + 1e-5) {
+            if (in_old(q) && abs(old_wide(q).y - z) < 0.12 * z + 1e-5) {
                 result[p] = show(old_at(q), float3(1, 0, 1));
                 return;
             }
@@ -393,8 +409,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // Its soft edge reaches a little into what is behind: from just beside, then.
     [branch] if (seen && !deeper) {
         float2 unit = float2(size) / float2(active);
-        [loop] for (int b = 0; b < 8; b++) {
-            float2 by = float2(b & 2 ? 0 : (b & 1 ? -1 : 1), b & 2 ? (b & 1 ? -1 : 1) : 0) * unit * (b < 4 ? 3 : 5);
+        static const int SIDE[4] = {3, 5, 9, 15};
+        [loop] for (int b = 0; b < 16; b++) {
+            float2 by = float2(b & 2 ? 0 : (b & 1 ? -1 : 1), b & 2 ? (b & 1 ? -1 : 1) : 0) * unit * SIDE[b >> 2];
             if (!in_old(q + by)) continue;
             float2 r = old_wide(q + by);
             if (r.y <= far_z * 1.06 + 1e-5 && r.x >= far_z * 0.8) {
@@ -440,6 +457,12 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     }
     if (behind) {
         result[p] = show(old_at(q), float3(0, 0.6, 0));
+        return;
+    }
+    // Whatever this eye had there, if it was not the near thing itself: a little out of place is
+    // better than a piece of what is beside.
+    if (seen && old_z(q) < (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8) {
+        result[p] = show(old_at(q), float3(0.6, 0.3, 1));
         return;
     }
     // Never seen by this eye: what is next to the hole on the far side, mirrored.

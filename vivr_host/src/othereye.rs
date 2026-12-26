@@ -212,7 +212,8 @@ impl OtherEye {
             full: frame.width as f32,
             ..Default::default()
         };
-        if crate::config::get().stereo_show_depth {
+        let asked = cfg!(test) && std::env::var_os("VIVR_SHOW").is_some();
+        if crate::config::get().stereo_show_depth || asked {
             consts.flags |= SHOW;
         }
         let now = Source {
