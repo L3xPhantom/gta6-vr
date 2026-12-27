@@ -111,6 +111,35 @@ void guide_cs(uint3 id : SV_DispatchThreadID) {
             if (w[j] > 0 && score < best) { best = score; owner = j; }
         }
     }
+    // A speck: a drop on a window or in the air writes a depth of its own, and the picture shows no
+    // more than what is around it. Left as it is, it would be torn out of the window: it goes with
+    // what is behind it. (A twig is as small, but has its own colour.)
+    static const int2 RING[8] = {int2(-4, 0), int2(4, 0), int2(0, -4), int2(0, 4),
+                                 int2(-3, -3), int2(3, -3), int2(-3, 3), int2(3, 3)};
+    int farther = 0;
+    [unroll] for (int r = 0; r < 8; r++) {
+        farther += depth.Load(int3(clamp(t[owner] + RING[r], int2(0, 0), last), 0)) < z[owner] * 0.97 ? 1 : 0;
+    }
+    [branch] if (farther >= 4) {
+        float3 mine = frame_px(int2(id.xy));
+        int alike = 0;
+        float beside = -1;
+        int2 from = t[owner];
+        [loop] for (int r = 0; r < 8; r++) {
+            int2 c = clamp(t[owner] + RING[r], int2(0, 0), last);
+            float cz = saturate(depth.Load(int3(c, 0)));
+            if (cz >= z[owner] * 0.97) continue;
+            float3 d = abs(frame_px(inside(int2((float2(c) + 0.5 - jitter) * ratio))) - mine);
+            if (dot(d, float3(0.25, 0.5, 0.25)) > 0.06) continue;
+            alike++;
+            if (cz > beside) { beside = cz; from = c; }
+        }
+        if (alike >= 4) {
+            t[owner] = from;
+            z[owner] = beside;
+            w[owner] = 1;
+        }
+    }
     float mine_z = z[owner];
     float4 total = 0;
     [unroll] for (int n = 0; n < 4; n++) {
@@ -585,8 +614,16 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     }
     // Whatever this eye had there, if it was not the near thing itself: a little out of place is
     // better than a piece of what is beside.
-    if (seen && old_z(q) < (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8) {
-        result[p] = show(old_at(q), float3(0.6, 0.3, 1));
+    float thing = (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8;
+    [branch] if (seen && old_z(q) < thing) {
+        // (From just beside, if the near thing's soft edge was there.)
+        float2 o = q;
+        float2 unit = float2(size) / float2(active);
+        [loop] for (int k = 0; k < 8 && old_range(o).y >= thing; k++) {
+            float2 by = q + float2(k & 2 ? 0 : (k & 1 ? -1 : 1), k & 2 ? (k & 1 ? -1 : 1) : 0) * unit * (k < 4 ? 2 : 4);
+            if (in_old(by) && old_range(by).y < thing) o = by;
+        }
+        result[p] = show(old_at(o), float3(0.6, 0.3, 1));
         return;
     }
     // Never seen by this eye: what is next to the hole on the far side, mirrored.
