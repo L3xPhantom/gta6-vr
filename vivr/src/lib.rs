@@ -577,7 +577,7 @@ const HAND_PLACED: u32 = 0b11;
 const HANDS_STICK: u32 = 1 << 16;
 /// VRH1 flag (host 0.5.40): the left grip is the game's LB (the right stick was pressed with it).
 const HANDS_WHEEL: u32 = 1 << 19;
-/// VRH1 flag (host 0.5.76): the left hand holds the steering wheel (its grip is not told then).
+/// VRH1 flag (host 0.5.77): the left hand holds the steering wheel (its grip is not told then).
 const HANDS_STEERS: u32 = 1 << 20;
 /// Held this long the view is given up for the wheel: a short press only draws or puts away.
 const WHEEL_AFTER_US: u64 = 250_000;
@@ -700,7 +700,7 @@ impl HandsLink {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_WHEEL != 0
     }
 
-    /// The left hand holds the steering wheel (host 0.5.76).
+    /// The left hand holds the steering wheel (host 0.5.77).
     fn steers(&self) -> bool {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_STEERS != 0
     }
