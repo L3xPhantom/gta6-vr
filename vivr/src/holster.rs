@@ -793,6 +793,8 @@ struct Home {
     /// from it). Only weapons with a known group: the game's list also has items that cannot be
     /// held (0.9.73's test drew two such and the game put them away at once).
     classes: Vec<(u32, Class, String)>,
+    /// A draw the game's way still to be seen in the hand: the weapon and when it was asked.
+    drawing: Option<(u32, u64)>,
     /// A draw waiting for the hands to be empty (a swap: the old weapon is put away the game's
     /// way first, as the instant way drops it): the weapon and since when.
     pending: Option<(u32, u64)>,
@@ -827,6 +829,7 @@ static HOME: Cell<Home> = Cell::new(Home {
     classes_at: 0,
     quiet_until: 0,
     pending: None,
+    drawing: None,
     draws: 0,
     put_aways: 0,
     instant_ok: 0,
@@ -916,6 +919,38 @@ mod game {
         a.push_slots(&engine::script_handle(ped));
         a.u32(hash).i32(0).bool(false);
         Some(viper_rt::command::invoke(at, &a, 1).bool())
+    }
+
+    /// (0.9.198) Has the player draw the weapon, the game's way. `true` when the game's own command
+    /// did it: VIper's draw takes the first item of that name in the inventory, and with another of
+    /// the same (one no longer carried, seen 27-12-2026) the hand stayed empty.
+    ///
+    /// # Safety
+    /// `ped` is the local player's, on the home thread.
+    unsafe fn draw(
+        me: &viper::Player<'_>,
+        ped: usize,
+        hash: u32,
+        command: bool,
+    ) -> (viper::Result<()>, bool) {
+        let copies = || engine::find_items(engine::inventory(ped), hash).len();
+        if ped == 0 || !(command || copies() > 1) {
+            return (me.select_weapon(Weapon::from_hash(hash)), false);
+        }
+        if engine::weapons_enabled(ped) == Some(false) {
+            engine::enable_weapons(ped);
+        }
+        let mut a = viper_rt::command::Args::new();
+        a.push_slots(&engine::script_handle(ped));
+        // (ped, weapon, bool, i32 slot, bool instant, bool force, i32 mode): as tried in the game.
+        a.u32(hash)
+            .bool(false)
+            .i32(0)
+            .bool(false)
+            .bool(false)
+            .i32(0);
+        viper_rt::command::call(&g::SET_CURRENT_PED_WEAPON, &a, 0);
+        (Ok(()), true)
     }
 
     #[repr(C, align(16))]
@@ -1083,6 +1118,9 @@ mod game {
             .collect()
     }
 
+    /// A draw the game's way has the weapon in the hand by then (us): it takes about a second.
+    const DRAW_US: u64 = 1_800_000;
+
     /// For the log: what the player carries and in which group.
     unsafe fn carried_line(h: &Home, ped: usize) -> String {
         let inv = engine::inventory(ped);
@@ -1230,7 +1268,8 @@ mod game {
             h.quiet_until = now_us + 2_500_000;
             h.seen = gun;
             // The game's own way only: seated, the instant ones dropped the gun for good.
-            let r = me.select_weapon(Weapon::from_hash(gun));
+            // SAFETY: the local player's ped, on the home thread.
+            let (r, _) = unsafe { draw(&me, ped, gun, h.car_tries > 1) };
             Some(alloc::format!(
                 "vr car gun: grip: draw {} -> {r:?}",
                 name_of(h, gun)
@@ -1343,6 +1382,23 @@ mod game {
             if ped == 0 {
                 return None;
             }
+            // A draw that left the hand empty: once more, by the game's own command.
+            if let Some((w, at)) = h.drawing {
+                let late = now_us.saturating_sub(at) >= DRAW_US;
+                if held == w || grab.is_some() || late {
+                    h.drawing = None;
+                }
+                if held == 0 && late && grab.is_none() && flags_fresh(now_us) {
+                    // SAFETY: the local player's ped, on the home thread.
+                    let (r, _) = unsafe { draw(&me, ped, w, true) };
+                    h.seen = w;
+                    h.quiet_until = now_us + 2_500_000;
+                    return Some(alloc::format!(
+                        "vr holster: {} did not come to the hand; the game's command -> {r:?}",
+                        name_of(h, w)
+                    ));
+                }
+            }
             let Some(grab) = grab else {
                 if now_us >= h.filled_at && flags_fresh(now_us) {
                     h.filled_at = now_us + FILLED_US;
@@ -1387,7 +1443,13 @@ mod game {
                         how = ", instant (way 1)";
                         Ok(())
                     } else {
-                        me.select_weapon(Weapon::from_hash(w))
+                        h.drawing = Some((w, now_us));
+                        // SAFETY: the local player's ped, on the home thread.
+                        let (r, command) = unsafe { draw(&me, ped, w, false) };
+                        if command {
+                            how = ", the game's command (more than one in the inventory)";
+                        }
+                        r
                     };
                     (w, r)
                 }
