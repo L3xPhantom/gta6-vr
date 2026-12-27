@@ -84,7 +84,7 @@ screen by itself, and returns to VR afterwards.
 | Menu button (left hand) | Start (pause menu) |
 | Right stick pressed in and tilted | D-pad (up: phone). The left stick goes on walking |
 | Right stick pressed in + menu button | View / Back (map) |
-| Left grip held, on foot | Weapon wheel (LB), except at the belt (magazine) and the left of the chest (food) |
+| Left grip held, on foot | Weapon wheel (LB), except at the belt (magazine) and when it pulls food from the chest |
 | Right stick pressed in + right grip | Take cover, leave cover (RB) |
 | Left trigger + right grip, empty hands | Grab the person in front of you; let go of both to release |
 | Grips, in the pause menu | Previous / next tab |
@@ -95,8 +95,8 @@ Your hands are the character's hands: the arms and fingers follow the controller
 gun shoots where it points in your hand.
 
 **The weapon wheel:** hold the left grip closed and point with the right stick at what you want; the
-right grip changes between weapons and items. Open the grip to take it. Two places are kept
-for something else: at your belt the grip takes a magazine, and at the left of your chest, food. The wheel
+right grip changes between weapons and items. Open the grip to take it. At your belt
+the grip takes a magazine, and at the left of your chest it takes out food if the hand goes up at once. The wheel
 opens over the 3D view, on the game's panel; if you would rather have it on a flat screen, turn off
 menu > Controllers > "Weapon wheel in 3D".
 
@@ -209,9 +209,9 @@ menu > Controllers > "Weapon wheel in 3D".
 - **Phone:** press the right stick in and tilt it up to take it out (the d-pad's up). Then the right stick
   moves through it, **A** chooses and **B** goes back.
 - **Eating, drinking and diving** are the game's RB: the right grip, only while they are possible.
-- **Food from the chest** (menu > Game > "Food from chest"): take your left hand to the left of your chest.
-  When it buzzes, close the grip, take the food out and hold it to your mouth: you get health back. Let go
-  before that and it goes back.
+- **Food from the chest** (menu > Game > "Food from chest"): close the left grip at the left of your chest
+  and go straight up to your mouth: the food comes out, the controller buzzes, and at your mouth you get
+  health back. Let go before that and it goes back. With the hand kept still, the grip opens the weapon wheel.
 - **Radar on the wrist** (menu > HUD > "Radar on wrist"): look at the back of your left wrist, like a watch,
   to see the radar and your ammunition.
 

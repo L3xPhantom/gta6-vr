@@ -16,7 +16,7 @@
 //! every place is asked of the system before it is read, "not known" is told apart from "not
 //! shown", and the game's pause flags are left to the mod's own check.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::memok::readable;
 
@@ -58,6 +58,68 @@ pub fn flags() -> u32 {
 
 pub fn tell(open: bool) {
     TOLD.store(open, Ordering::Relaxed);
+}
+
+// (0.9.195) For the log: a left grip held on that opened no wheel, and what the mod told the host.
+static HELD_US: AtomicU64 = AtomicU64::new(0);
+static HELD_FLAGS: AtomicU32 = AtomicU32::new(0);
+static HELD_OPEN: AtomicBool = AtomicBool::new(false);
+/// Milliseconds held << 32 | all the flags told meanwhile.
+static NOT_OPEN: AtomicU64 = AtomicU64::new(0);
+static NOT_OPEN_LINES: AtomicU32 = AtomicU32::new(0);
+const HELD_LONG_US: u64 = 300_000;
+
+/// Every hook call: the left grip and the VRG1 flags told.
+pub fn watch(now_us: u64, grip: f32, flags: u32) {
+    let since = HELD_US.load(Ordering::Relaxed);
+    if grip >= if since == 0 { 0.6 } else { 0.35 } {
+        if since == 0 {
+            HELD_US.store(now_us.max(1), Ordering::Relaxed);
+            HELD_FLAGS.store(0, Ordering::Relaxed);
+            HELD_OPEN.store(false, Ordering::Relaxed);
+        }
+        HELD_FLAGS.fetch_or(flags, Ordering::Relaxed);
+        if flags & GAME_WHEEL != 0 {
+            HELD_OPEN.store(true, Ordering::Relaxed);
+        }
+    } else if since != 0 {
+        HELD_US.store(0, Ordering::Relaxed);
+        let long = now_us.saturating_sub(since);
+        if long >= HELD_LONG_US && !HELD_OPEN.load(Ordering::Relaxed) {
+            let ms = (long / 1000).min(0xFFFF_FFFF);
+            NOT_OPEN.store(
+                ms << 32 | u64::from(HELD_FLAGS.load(Ordering::Relaxed)),
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+/// Home thread: the line for the last such grip (the first 60).
+pub fn not_open() -> Option<alloc::string::String> {
+    let v = NOT_OPEN.swap(0, Ordering::Relaxed);
+    if v == 0 || NOT_OPEN_LINES.fetch_add(1, Ordering::Relaxed) >= 60 {
+        return None;
+    }
+    let f = v as u32;
+    let mut why = alloc::string::String::new();
+    for (bit, what) in [
+        (1 << 3, " a holster, food or a thing by the hand;"),
+        (1 << 8, " in a vehicle;"),
+        (1 << 10, " the phone;"),
+        (1 << 12, " using something;"),
+        (1 << 15, " the parachute;"),
+        (1 << 27, " the hand at the gun or with a magazine;"),
+        (1 << 28, " at the belt or the pocket;"),
+    ] {
+        if f & bit != 0 {
+            why.push_str(what);
+        }
+    }
+    Some(alloc::format!(
+        "vr wheel: the left grip was closed for {} ms and no weapon wheel opened:{why} flags {f:#x}",
+        v >> 32
+    ))
 }
 
 /// Memory as [`shown_in`] reads it: `None` where it cannot be read.

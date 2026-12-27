@@ -987,6 +987,7 @@ impl GameLink {
             } else {
                 0
             };
+        wheel::watch(now_us, holster::left_grip(), strafe);
         if driven {
             self.put(GAME_HEAD_DRIVEN | strafe | snap, seq, fov, rx);
         } else {

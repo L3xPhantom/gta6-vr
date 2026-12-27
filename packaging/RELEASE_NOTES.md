@@ -23,7 +23,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 **Controls that changed**
 
-- **Weapon wheel: hold the left grip**, then point with the right stick and open the hand to take the weapon. Two places are kept for something else: at your belt the grip takes a magazine, and at the left of your chest, food. The old way (right stick in + left grip) still works, and `grip_wheel = false` in `vivr_host.toml` leaves only that one.
+- **Weapon wheel: hold the left grip**, then point with the right stick and open the hand to take the weapon. At your belt the grip takes a magazine, and at the left of your chest it takes out food if the hand goes up at once. The old way (right stick in + left grip) still works, and `grip_wheel = false` in `vivr_host.toml` leaves only that one.
 - **X drops the magazine** that is in the gun, so that you can load another. This is not new, but the guide did not say it.
 
 **Fixed**
@@ -38,6 +38,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 - **Straight bullets** (0.9.194): shots go exactly where the gun points. VR menu > Weapons > Straight bullets turns it off, or only for shotguns.
 - The game's camera shake is kept off before it is seen when you shoot (0.9.194).
 - The left hand holds a long gun properly again right after a reload (0.9.194).
+- The weapon wheel opens with the left hand in front of the chest too (0.9.195): food only comes out when the closed hand goes up to the mouth right away, and an empty holster no longer takes the grip.
 - In a car the view stays where it was after the pause menu (0.9.192).
 - The game no longer closes by itself about five seconds after it is opened (host 0.5.70). `start_fixes = false` in `vivr_host.toml` turns this off.
 - **Magazines** stay in place in the hand, also after reloading several times in a row.
