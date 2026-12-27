@@ -50,6 +50,180 @@ const CODE: [u8; 0x50] = [
     0x48, 0x83, 0xC4, 0x68, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0xFF, 0x25, 0x38, 0x00, 0x00, 0x00,
 ];
 
+// --- The view's shape (0.9.190) -----------------------------------------------------------------
+//
+// The game's picture is 16:9 and each eye of a headset sees about a square: with the picture as high
+// as the eye needs, close to half of its width is of what no eye sees. So while the view is the
+// headset's the main viewport is given a narrower aspect than the picture's: the same pixels, all on
+// what is seen (the host shows the picture that much narrower). Only the camera's projection
+// changes: the picture's size, the interface, the menus and the other viewports stay as they were.
+//
+// The function that makes the viewport (`TARGET_RVA`) takes the screen's aspect at +0x49B
+// (`vmovss xmm6, [image +0x8013340]`), and gives xmm6 to what sets the perspective (+0x527 and
+// +0x70D) and keeps it as the next frame's "previous aspect" (viewport +0x88C), so the motion
+// vectors follow a change. Found by disassembling the function. Between the two is one call that
+// runs every time and fits in a 16-byte line: it is sent through a page that puts our aspect in
+// xmm6 (the callee keeps it) and goes on to the function called.
+
+/// The call between, and where it goes (image offsets, 1.0.2.1).
+const SHAPE_CALL_RVA: usize = 0x87_5341;
+const SHAPE_TARGET_RVA: usize = 0x4FA_0510;
+/// What must be there: the aspect's load, up to its address; and its use as the third parameter
+/// (`vmovaps xmm2, xmm6`) on both ways.
+const SHAPE_CODE: [(usize, [u8; 4]); 3] = [
+    (0x87_531B, [0xC5, 0xFA, 0x10, 0x35]),
+    (0x87_538B, [0xC5, 0xF8, 0x28, 0xD6]),
+    (0x87_557E, [0xC5, 0xF8, 0x28, 0xD6]),
+];
+/// The page: code at 0, where to go on at `ORIG_SLOT`, the aspect (f32 bits, 0: the game's) at
+/// `ASPECT_SLOT`, the mark at `MARK_AT`.
+const ASPECT_SLOT: usize = 0x80;
+const SHAPE_MARK: u64 = u64::from_le_bytes(*b"VRSHAPE\0");
+/// xor eax,eax; xchg [ASPECT_SLOT],eax; test eax,eax; je +4; vmovd xmm6,eax; jmp [ORIG_SLOT].
+/// (rax carries nothing into a call.) The aspect is taken out: it is good for the one viewport it
+/// was put there for. (The function has one caller, `CALL_RVA`; this holds with more too.)
+const SHAPE_PAGE_CODE: [u8; 0x16] = [
+    0x31, 0xC0, 0x87, 0x05, 0x78, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x04, 0xC5, 0xF9, 0x6E, 0xF0,
+    0xFF, 0x25, 0x72, 0x00, 0x00, 0x00,
+];
+static SHAPE_PAGE: AtomicUsize = AtomicUsize::new(0);
+/// The aspect wanted (f32 bits, the high half) for frames of a vertical field of view (degrees,
+/// f32 bits, the low half); 0: none. In one piece, so that no frame has half of each.
+static SHAPE: AtomicU64 = AtomicU64::new(0);
+/// Frames it is still good for: the mod says it again on every call while the view is its own.
+static SHAPE_LEFT: AtomicU32 = AtomicU32::new(0);
+const SHAPE_FRAMES: u32 = 8;
+static SHAPE_DONE: AtomicU64 = AtomicU64::new(0);
+/// Aspects that are taken. (0.9.191) Wider than the picture's 16:9 too: the host asks for that for
+/// a moment while the head turns fast (`square_turn_ms`).
+const SHAPE_LEAST: f32 = 0.7;
+const SHAPE_MOST: f32 = 2.6;
+/// This near 16:9 there is nothing to do.
+const SHAPE_OWN: f32 = 16.0 / 9.0;
+const SHAPE_OWN_OFF: f32 = 0.005;
+/// A frame whose vertical field of view is further than this from the one said (degrees) is not
+/// the headset's view (a cut to another camera, a scope).
+const SHAPE_FOV_OFF: f32 = 0.5;
+
+/// The shape of the view the headset asks for: its aspect (width over height, as tangents) for the
+/// frames of the vertical field of view `fov` (degrees). `None`, or an aspect of 16:9: the game's.
+pub fn set_shape(shape: Option<(f32, f32)>) {
+    let shape = shape.filter(|(a, f)| {
+        (SHAPE_LEAST..SHAPE_MOST).contains(a)
+            && (a - SHAPE_OWN).abs() > SHAPE_OWN_OFF
+            && *f >= SCOPE_FOV_MOST
+    });
+    match shape {
+        Some((aspect, fov)) => {
+            let both = u64::from(aspect.to_bits()) << 32 | u64::from(fov.to_bits());
+            SHAPE.store(both, Ordering::Release);
+            SHAPE_LEFT.store(SHAPE_FRAMES, Ordering::Release);
+        }
+        None => SHAPE.store(0, Ordering::Release),
+    }
+}
+
+/// A shape is wanted, its hook is not in, and the viewport's own hook (it needs it) is.
+pub fn shape_wanted() -> bool {
+    SHAPE.load(Ordering::Relaxed) != 0
+        && SHAPE_PAGE.load(Ordering::Relaxed) == 0
+        && PAGE_AT.load(Ordering::Relaxed) != 0
+}
+
+/// The aspect for a frame of the vertical field of view `fov`, given what was asked (`SHAPE`).
+fn shape_for(asked: u64, fov: f32) -> Option<f32> {
+    let [aspect, of] = [(asked >> 32) as u32, asked as u32].map(f32::from_bits);
+    (asked != 0 && (fov - of).abs() <= SHAPE_FOV_OFF).then_some(aspect)
+}
+
+/// Gives the frame being built its aspect, or leaves it the game's. Returns it (0: the game's).
+unsafe fn put_shape(fov: f32, ours: bool) -> f32 {
+    let page = SHAPE_PAGE.load(Ordering::Acquire);
+    if page == 0 {
+        return 0.0;
+    }
+    let left = SHAPE_LEFT.load(Ordering::Acquire);
+    if left != 0 {
+        // (Written again meanwhile: that stays.)
+        let _ = SHAPE_LEFT.compare_exchange(left, left - 1, Ordering::AcqRel, Ordering::Relaxed);
+    }
+    let aspect = if ours && left != 0 {
+        shape_for(SHAPE.load(Ordering::Acquire), fov).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    if aspect != 0.0 {
+        SHAPE_DONE.fetch_add(1, Ordering::Relaxed);
+    }
+    // SAFETY: our own page; read by the game's call that follows on this same thread.
+    core::ptr::write_volatile((page + ASPECT_SLOT) as *mut u32, aspect.to_bits());
+    aspect
+}
+
+/// Puts the shape's hook in, or finds the page of a previous copy.
+///
+/// # Safety
+/// As [`install`].
+pub unsafe fn install_shape() -> Result<&'static str, String> {
+    if SHAPE_PAGE.load(Ordering::Acquire) != 0 {
+        return Ok("already in");
+    }
+    if PAGE_AT.load(Ordering::Acquire) == 0 {
+        return Err("the viewport's own hook is not in".into());
+    }
+    let base = viper_rt::hooks::game_base();
+    for (at, want) in SHAPE_CODE {
+        let mut got = alloc::vec::Vec::new();
+        if crate::camfind::read_bytes(base + at, 4, &mut got) != 4 || got[..] != want {
+            return Err(format!(
+                "the viewport's code is not as known at +{at:#x}: another build?"
+            ));
+        }
+    }
+    let site = base + SHAPE_CALL_RVA;
+    if core::ptr::read_volatile(site as *const u8) != 0xE8 {
+        return Err("no call where the aspect is taken: another build?".into());
+    }
+    let rel = core::ptr::read_unaligned((site + 1) as *const i32);
+    let dest = (site as isize + 5 + rel as isize) as usize;
+    if page_mark(dest) == Some(SHAPE_MARK) {
+        SHAPE_PAGE.store(dest, Ordering::Release);
+        return Ok("found the page of a previous copy");
+    }
+    if dest != base + SHAPE_TARGET_RVA {
+        return Err("the call where the aspect is taken goes somewhere else".into());
+    }
+    if (site & 0xF) + 5 > 16 {
+        return Err("the call straddles a 16-byte line".into());
+    }
+    let page = alloc_near(site).ok_or("no free page within 2 GB of the game's code")?;
+    core::ptr::copy_nonoverlapping(
+        SHAPE_PAGE_CODE.as_ptr(),
+        page as *mut u8,
+        SHAPE_PAGE_CODE.len(),
+    );
+    core::ptr::write_volatile((page + ORIG_SLOT) as *mut usize, dest);
+    core::ptr::write_volatile((page + MARK_AT) as *mut u64, SHAPE_MARK);
+    let new_rel = page as i64 - (site as i64 + 5);
+    if new_rel < i32::MIN as i64 || new_rel > i32::MAX as i64 {
+        return Err("page out of reach".into());
+    }
+    patch_rel(site, rel, new_rel as i32)?;
+    SHAPE_PAGE.store(page, Ordering::Release);
+    Ok("in front of the game's function")
+}
+
+/// For the log: the shape asked for, and the frames drawn with it.
+pub fn shape_note() -> String {
+    let asked = SHAPE.load(Ordering::Relaxed);
+    let [aspect, fov] = [(asked >> 32) as u32, asked as u32].map(f32::from_bits);
+    format!(
+        "view shape: {} (asked {aspect:.3} at {fov:.1} deg, frames {})",
+        if asked == 0 { "the game's" } else { "ours" },
+        SHAPE_DONE.load(Ordering::Relaxed)
+    )
+}
+
 /// Bytes of the frame copied for the log.
 const DUMP: usize = 0x100;
 
@@ -146,7 +320,8 @@ const STAMP_COUNT: usize = 40;
 /// Then `CAM_SLOTS` slots of `CAM_SLOT` bytes at `CAM_HEAD` + (count % CAM_SLOTS) * CAM_SLOT:
 /// 0 count (written last), 4 eye (0 none, 1 left, 2 right), 8 vertical fov (deg), 12 near,
 /// 16 far, 20 the VRP1 pose seq, 24..88 the frame's matrix (rows right, forward, up, place;
-/// world, Z up; 16 f32 as the game keeps them).
+/// world, Z up; 16 f32 as the game keeps them), 88 (0.9.190, version 2) the aspect the frame is
+/// drawn with when it is not the picture's own (f32, width over height; 0: the picture's).
 static CAM_BLOCK: AtomicUsize = AtomicUsize::new(0);
 pub const CAM_MAGIC: u32 = 0x3143_5256; // "VRC1"
 pub const CAM_HEAD: usize = 16;
@@ -161,13 +336,24 @@ pub fn set_cam_block(base: usize) {
     CAM_BLOCK.store(base, Ordering::Release);
 }
 
+/// The host's camera block, if it is there and is one (0: no).
+fn cam_block() -> usize {
+    let base = CAM_BLOCK.load(Ordering::Acquire);
+    // SAFETY: the host's mapping, kept for the life of the process.
+    if base != 0 && unsafe { core::ptr::read_volatile(base as *const u32) } == CAM_MAGIC {
+        base
+    } else {
+        0
+    }
+}
+
 /// Writes the frame's camera (as it will be drawn) into the host's camera block.
 ///
 /// # Safety
 /// `frame` is the game's frame copy of the current call (at least 0x60 bytes).
-unsafe fn publish_cam(frame: usize, eye: u32, count: u32) {
-    let base = CAM_BLOCK.load(Ordering::Acquire);
-    if base == 0 || core::ptr::read_volatile(base as *const u32) != CAM_MAGIC || count == 0 {
+unsafe fn publish_cam(frame: usize, eye: u32, seq: u32, count: u32, aspect: f32) {
+    let base = cam_block();
+    if base == 0 || count == 0 {
         return;
     }
     let slot = base + CAM_HEAD + (count as usize % CAM_SLOTS) * CAM_SLOT;
@@ -187,7 +373,8 @@ unsafe fn publish_cam(frame: usize, eye: u32, count: u32) {
         16,
         core::ptr::read_unaligned((frame + FRAME_FAR) as *const u32),
     );
-    w(20, APPLIED_SEQ.load(Ordering::Acquire));
+    w(20, seq);
+    w(88, aspect.to_bits());
     for k in 0..16 {
         w(
             24 + k * 4,
@@ -218,6 +405,256 @@ static GLOBAL_WROTE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static GLOBAL_DELTA: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static GLOBAL_WRITES: AtomicU64 = AtomicU64::new(0);
 static GLOBAL_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+// --- Our own view (0.9.188, wheel.rs) -----------------------------------------------------------
+//
+// While the weapon wheel is open the mod's camera has not got the screen, so the frame is that of the
+// game's camera behind the character. Then the whole frame is replaced with the one our camera
+// would give: the ped's place now, the eye point on it, and the way the head looks.
+
+/// The view to draw instead of the game's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Own {
+    /// The local player's ped: the view goes only on the frames where it still is.
+    pub ped: usize,
+    /// Right, forward, up (world, unit).
+    pub axes: [[f32; 3]; 3],
+    /// From the ped to the eye point, in the ped's axes.
+    pub off: [f32; 3],
+    /// The headset's movement from there (world; [`set_offset`]), given with the rest so that a
+    /// frame never has one call's place and another's turn.
+    pub moved: [f32; 3],
+    /// What the frames' places are counted from (world, x and y; `lead::Verify`).
+    pub origin: [f32; 2],
+    /// Vertical field of view (degrees) and near plane (m).
+    pub fov: f32,
+    pub near: f32,
+    /// The headset pose all this was made with (0: none).
+    pub seq: u32,
+}
+
+const OWN_WORDS: usize = 20;
+const OWN_SLOTS: usize = 4;
+/// Written in turn by the per-call update (one writer: under `FRAME`), so that the game's render
+/// path never waits: `OWN_N` is the newest one's number, `OWN_PED` 0 while there is none.
+static OWN: [[AtomicU32; OWN_WORDS]; OWN_SLOTS] =
+    [const { [const { AtomicU32::new(0) }; OWN_WORDS] }; OWN_SLOTS];
+static OWN_N: AtomicU32 = AtomicU32::new(0);
+static OWN_PED: AtomicUsize = AtomicUsize::new(0);
+/// Frames in a row that were our camera's without it; how far off the last one was (degrees, m,
+/// as f32 bits); frames replaced.
+static OWN_SAME: AtomicU32 = AtomicU32::new(0);
+static OWN_OFF: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static OWN_DONE: AtomicU32 = AtomicU32::new(0);
+/// The matrix last put on the global camera (rows of three): a frame that is that one is not the
+/// game's, which copies the frame from there. Its place is put off by the last bit of its x, so
+/// that a camera of the mod's that stands still is not taken for it.
+static OWN_GLOBAL: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
+/// A frame within this of our view is our camera's (degrees, m).
+const OWN_SAME_DEG: f32 = 8.0;
+const OWN_SAME_M: f32 = 0.15;
+/// In the frame: how much of the camera's depth of field (f32, 0 none; larp-vr, `vrcam.rs`).
+const FRAME_DOF: usize = 0xA0;
+
+/// The view to draw instead of the game's, from the next frame on, or `None`.
+pub fn set_own(own: Option<Own>) {
+    let Some(o) = own.filter(|o| {
+        o.axes
+            .iter()
+            .flatten()
+            .chain(&o.off)
+            .chain(&o.origin)
+            .chain(&o.moved)
+            .all(|v| v.is_finite())
+            && (1.0..=170.0).contains(&o.fov)
+            && (0.001..1.0).contains(&o.near)
+    }) else {
+        OWN_PED.store(0, Ordering::Release);
+        return;
+    };
+    let n = OWN_N.load(Ordering::Relaxed).wrapping_add(1);
+    let words = o.axes.iter().flatten().chain(&o.off).chain(&o.origin);
+    let words = words
+        .chain([&o.fov, &o.near])
+        .chain(&o.moved)
+        .map(|v| v.to_bits());
+    let slot = &OWN[n as usize % OWN_SLOTS];
+    for (w, v) in slot.iter().zip(words.chain([o.seq])) {
+        w.store(v, Ordering::Release);
+    }
+    OWN_N.store(n, Ordering::Release);
+    OWN_PED.store(o.ped, Ordering::Release);
+}
+
+fn own() -> Option<Own> {
+    for _ in 0..4 {
+        let ped = OWN_PED.load(Ordering::Acquire);
+        if ped == 0 {
+            return None;
+        }
+        let n = OWN_N.load(Ordering::Acquire);
+        let slot = &OWN[n as usize % OWN_SLOTS];
+        let w: [u32; OWN_WORDS] = core::array::from_fn(|k| slot[k].load(Ordering::Acquire));
+        // Its slot is written again only after all the others.
+        if OWN_N.load(Ordering::Acquire).wrapping_sub(n) >= OWN_SLOTS as u32 - 1 {
+            continue;
+        }
+        let f = |k: usize| f32::from_bits(w[k]);
+        return Some(Own {
+            ped,
+            axes: core::array::from_fn(|r| core::array::from_fn(|k| f(r * 3 + k))),
+            off: core::array::from_fn(|k| f(9 + k)),
+            origin: [f(12), f(13)],
+            fov: f(14),
+            near: f(15),
+            moved: core::array::from_fn(|k| f(16 + k)),
+            seq: w[19],
+        });
+    }
+    None
+}
+
+/// The headset's movement as last given to [`set_offset`].
+pub fn offset() -> [f32; 3] {
+    if OFF_ON.load(Ordering::Acquire) == 0 {
+        return [0.0; 3];
+    }
+    core::array::from_fn(|k| f32::from_bits(OFF_V[k].load(Ordering::Relaxed)))
+}
+
+/// Starts counting [`own_same`] anew.
+pub fn own_restart() {
+    OWN_SAME.store(0, Ordering::Release);
+}
+
+/// Frames in a row that were our camera's by themselves.
+pub fn own_same() -> u32 {
+    OWN_SAME.load(Ordering::Acquire)
+}
+
+/// How far the game's frame was from our view (degrees, m), and the frames replaced so far.
+pub fn own_off() -> (f32, f32, u32) {
+    let [d, m] = [0, 1].map(|k| f32::from_bits(OWN_OFF[k].load(Ordering::Relaxed)));
+    (d, m, OWN_DONE.load(Ordering::Relaxed))
+}
+
+/// The frame's matrix with our view in it (the fourth of each row as it was), the eye at `eye`
+/// (as the frames count places); and how far the game's was from it (degrees, m). `None`: one of
+/// the two is no camera's.
+fn own_matrix(m: [f32; 16], axes: &[[f32; 3]; 3], eye: [f32; 3]) -> Option<([f32; 16], f32, f32)> {
+    let mut out = m;
+    for r in 0..3 {
+        out[r * 4..r * 4 + 3].copy_from_slice(&axes[r]);
+    }
+    out[12..15].copy_from_slice(&eye);
+    if !basis_ok(&m) || !basis_ok(&out) {
+        return None;
+    }
+    // The angle of the turn from one to the other: 1 + 2 cos = the sum of the rows' products.
+    let sum: f32 = (0..3)
+        .flat_map(|r| (0..3).map(move |k| (r, k)))
+        .map(|(r, k)| m[r * 4 + k] * axes[r][k])
+        .sum();
+    let deg = libm::acosf(((sum - 1.0) * 0.5).clamp(-1.0, 1.0)).to_degrees();
+    let [x, y, z]: [f32; 3] = core::array::from_fn(|k| m[12 + k] - eye[k]);
+    Some((out, deg, libm::sqrtf(x * x + y * y + z * z)))
+}
+
+/// The place the frames are counted from moves with the camera on the screen, in whole tiles (seen
+/// in the game, 26-12-2026: a jump of 32.00 m in x as the camera changed).
+const TILE_M: f32 = 32.0;
+
+/// `eye` counted from where this frame is: the game's camera, at `game`, is taken to be within
+/// half a tile of the character on each axis (with the wheel open it is the one behind them).
+fn same_tile(eye: f32, game: f32) -> f32 {
+    let by = libm::roundf((game - eye) / TILE_M) * TILE_M;
+    if by.is_finite() {
+        eye + by
+    } else {
+        eye
+    }
+}
+
+/// Puts our view on the frame. Returns the pose it was made with, or `None` with nothing changed.
+///
+/// # Safety
+/// `frame` is the game's frame copy of the current call.
+unsafe fn put_own(frame: usize) -> Option<u32> {
+    let o = own()?;
+    if viper_rt::engine::local_ped() != o.ped || !viper_rt::engine::plausible(o.ped) {
+        return None;
+    }
+    let at = viper_rt::engine::position(o.ped);
+    let [r, f, u] = viper_rt::engine::basis(o.ped);
+    let eye = at + r * o.off[0] + f * o.off[1] + u * o.off[2];
+    let eye = [eye.x - o.origin[0], eye.y - o.origin[1], eye.z];
+    let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
+    let eye = [same_tile(eye[0], m[12]), same_tile(eye[1], m[13]), eye[2]];
+    let (out, deg, far) = own_matrix(m, &o.axes, eye)?;
+    let ours = (0..12).all(|k| {
+        let v = m[k / 3 * 4 + k % 3].to_bits();
+        v == OWN_GLOBAL[k].load(Ordering::Relaxed)
+    });
+    if !ours {
+        OWN_OFF[0].store(deg.to_bits(), Ordering::Relaxed);
+        OWN_OFF[1].store(far.to_bits(), Ordering::Relaxed);
+        if deg < OWN_SAME_DEG && far < OWN_SAME_M {
+            OWN_SAME.fetch_add(1, Ordering::AcqRel);
+        } else {
+            OWN_SAME.store(0, Ordering::Release);
+        }
+    }
+    let out = offset_by(out, o.moved).unwrap_or(out);
+    core::ptr::write_unaligned(frame as *mut [f32; 16], out);
+    let was = core::ptr::read_unaligned((frame + FRAME_FOV) as *const f32);
+    let fov = if was > 0.0 && was < 3.2 {
+        o.fov.to_radians()
+    } else {
+        o.fov
+    };
+    core::ptr::write_unaligned((frame + FRAME_FOV) as *mut f32, fov);
+    core::ptr::write_unaligned((frame + FRAME_NEAR) as *mut f32, o.near);
+    if (0.0..=1.0).contains(&core::ptr::read_unaligned(
+        (frame + FRAME_DOF) as *const f32,
+    )) {
+        core::ptr::write_unaligned((frame + FRAME_DOF) as *mut f32, 0.0);
+    }
+    OWN_DONE.fetch_add(1, Ordering::Relaxed);
+    Some(o.seq)
+}
+
+/// The global camera (`GLOBAL_CAM_RVA`) given our view too, for the hair: `out` is the frame as it
+/// will be drawn, `game` its place as the game made it. Only a camera that is there, by either.
+unsafe fn own_global(out: &[f32; 16], game: [f32; 3]) {
+    if GLOBAL_ON.load(Ordering::Relaxed) == 0 || GLOBAL_BUSY.swap(true, Ordering::Acquire) {
+        return;
+    }
+    let base = viper_rt::hooks::game_base();
+    let at = base + GLOBAL_CAM_RVA;
+    if base != 0 && rw(at, 0x40) {
+        let g = core::ptr::read_unaligned(at as *const [f32; 16]);
+        let near = |p: [f32; 3]| (0..3).all(|k| (g[12 + k] - p[k]).abs() < 1.0);
+        if basis_ok(&g) && (near(game) || near([out[12], out[13], out[14]])) {
+            let mut new = g;
+            for (k, w) in OWN_GLOBAL.iter().enumerate() {
+                let i = k / 3 * 4 + k % 3;
+                new[i] = if k == 9 {
+                    f32::from_bits(out[i].to_bits() ^ 1)
+                } else {
+                    out[i]
+                };
+                w.store(new[i].to_bits(), Ordering::Relaxed);
+            }
+            core::ptr::write_unaligned(at as *mut [f32; 16], new);
+            GLOBAL_WRITES.fetch_add(1, Ordering::Relaxed);
+        } else {
+            GLOBAL_REFUSED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    // Nothing of the moves of before is on it now.
+    GLOBAL_LAST.store(0, Ordering::Relaxed);
+    GLOBAL_BUSY.store(false, Ordering::Release);
+}
 
 /// The host's game block, once open (0: none).
 pub fn set_game_block(base: usize) {
@@ -277,17 +714,14 @@ fn fov_degrees(v: f32) -> f32 {
     }
 }
 
-/// Stamps the frame being built for the host.
-unsafe fn stamp(frame: usize, eye: u32) {
+/// Stamps the frame being built for the host, drawn with the headset pose `seq`.
+unsafe fn stamp(frame: usize, eye: u32, seq: u32) {
     let base = GAME_BLOCK.load(Ordering::Acquire);
     if base == 0 || core::ptr::read_volatile(base as *const u32) != GAME_MAGIC {
         return;
     }
     let fov = fov_degrees(core::ptr::read_unaligned((frame + FRAME_FOV) as *const f32));
-    core::ptr::write_volatile(
-        (base + STAMP_SEQ) as *mut u32,
-        APPLIED_SEQ.load(Ordering::Acquire),
-    );
+    core::ptr::write_volatile((base + STAMP_SEQ) as *mut u32, seq);
     core::ptr::write_volatile((base + STAMP_FOV) as *mut u32, fov.to_bits());
     core::ptr::write_volatile((base + STAMP_EYE) as *mut u32, eye);
     let n = STAMPS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
@@ -308,7 +742,19 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         } else {
             0
         };
-        stamp(frame, eye);
+        // SAFETY: the game's local copy of the camera frame, its matrix first.
+        let game = core::ptr::read_unaligned(frame as *const [f32; 16]);
+        let external = EXTERNAL.load(Ordering::Relaxed) != 0;
+        // (0.9.188) The mod's own view while the weapon wheel is open: before the stamp, which
+        // says the field of view and the pose the frame is drawn with.
+        let own = if external { None } else { put_own(frame) };
+        // Wanted and not put on (another ped...): the picture is no view of the headset's.
+        let seq = match own {
+            Some(seq) => seq,
+            None if OWN_PED.load(Ordering::Acquire) != 0 => 0,
+            None => APPLIED_SEQ.load(Ordering::Acquire),
+        };
+        stamp(frame, eye, seq);
         // 0.9.142: synced eyes (the clock stands still for the right eye; synced.rs).
         crate::synced::after_frame(eye);
         if WANT_DUMP.load(Ordering::Acquire) != 0 && DUMP_READY.load(Ordering::Acquire) == 0 {
@@ -329,7 +775,7 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         // SAFETY: as above; the matrix is the first 0x40 bytes of the copy.
         let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
         let place_before = [m[12], m[13], m[14]];
-        for (w, v) in SEEN_AT.iter().zip([m[12], m[13], m[14]]) {
+        for (w, v) in SEEN_AT.iter().zip([game[12], game[13], game[14]]) {
             w.store(v.to_bits(), Ordering::Relaxed);
         }
         DRAWN_FOV.store(
@@ -337,13 +783,12 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
             Ordering::Relaxed,
         );
         SEEN_N.fetch_add(1, Ordering::Relaxed);
-        let external = EXTERNAL.load(Ordering::Relaxed) != 0;
         if external && (m[4].abs() + m[5].abs()) > 1e-4 {
             let h = viper_rt::math::heading_of(viper_rt::math::Vec3::new(m[4], m[5], 0.0));
             DRAWN_YAW.store(h.to_bits(), Ordering::Relaxed);
             DRAWN_N.fetch_add(1, Ordering::Release);
         }
-        if OFF_ON.load(Ordering::Acquire) != 0 && !external {
+        if OFF_ON.load(Ordering::Acquire) != 0 && !external && own.is_none() {
             let v: [f32; 3] =
                 core::array::from_fn(|k| f32::from_bits(OFF_V[k].load(Ordering::Relaxed)));
             match offset_by(m, v) {
@@ -359,7 +804,7 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         }
         // (0.9.186) What is seen in a scope, from the muzzle: only a frame that already has the
         // scope's narrow field of view, and the same place for both eyes.
-        let scoped = !external && {
+        let scoped = !external && own.is_none() && {
             let fov = f32::from_bits(DRAWN_FOV.load(Ordering::Relaxed));
             SCOPE_ON.load(Ordering::Acquire) != 0 && fov > 0.5 && fov < SCOPE_FOV_MOST
         };
@@ -397,9 +842,17 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         // SAFETY: as above.
         let after = core::ptr::read_unaligned(frame as *const [f32; 16]);
         let delta: [f32; 3] = core::array::from_fn(|k| after[12 + k] - place_before[k]);
-        global_cam(delta);
+        if own.is_some() {
+            own_global(&after, [game[12], game[13], game[14]]);
+        } else {
+            global_cam(delta);
+        }
         // 0.9.143: the camera as drawn, for the host (same count as this frame's stamp).
-        publish_cam(frame, eye, STAMPS.load(Ordering::Relaxed));
+        // (0.9.190) Its shape: narrower than the picture only on the headset's own view, and when
+        // the host can be told.
+        let fov = f32::from_bits(DRAWN_FOV.load(Ordering::Relaxed));
+        let aspect = put_shape(fov, seq != 0 && !external && !paused() && cam_block() != 0);
+        publish_cam(frame, eye, seq, STAMPS.load(Ordering::Relaxed), aspect);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
 }
@@ -646,7 +1099,7 @@ pub fn offset_note() -> String {
         if GLOBAL_ON.load(Ordering::Relaxed) != 0 { "on" } else { "off" },
         GLOBAL_WRITES.load(Ordering::Relaxed),
         GLOBAL_REFUSED.load(Ordering::Relaxed),
-        crate::synced::note()
+        format_args!("{}; {}", shape_note(), crate::synced::note())
     )
 }
 
@@ -710,14 +1163,16 @@ unsafe fn install() -> Result<&'static str, String> {
 }
 
 fn mark_at(p: usize) -> bool {
-    if p == 0 {
-        return false;
-    }
+    page_mark(p) == Some(MARK)
+}
+
+/// The mark of the page of ours that would be at `p`.
+fn page_mark(p: usize) -> Option<u64> {
     let mut got = alloc::vec::Vec::new();
-    crate::camfind::read_bytes(p + MARK_AT, 8, &mut got) == 8
-        && u64::from_le_bytes([
-            got[0], got[1], got[2], got[3], got[4], got[5], got[6], got[7],
-        ]) == MARK
+    if p == 0 || crate::camfind::read_bytes(p + MARK_AT, 8, &mut got) != 8 {
+        return None;
+    }
+    got[..].try_into().ok().map(u64::from_le_bytes)
 }
 
 /// A page of executable memory within reach of a rel32 from `site`.
@@ -877,8 +1332,10 @@ pub fn take_dump() -> Option<String> {
 pub fn unload() {
     TEST.store(TEST_OFF, Ordering::Relaxed);
     OFF_ON.store(0, Ordering::Release);
+    set_own(None);
     global_cam([0.0; 3]);
     crate::synced::unload();
+    set_shape(None);
     let page = PAGE_AT.swap(0, Ordering::AcqRel);
     if page == 0 {
         return;
@@ -907,6 +1364,59 @@ mod tests {
         m[14] = 30.0;
         m[15] = 1.0;
         m
+    }
+
+    #[test]
+    fn our_own_view_goes_whole_on_the_frame() {
+        let mut game = ident();
+        game[3] = 7.0;
+        // 90 degrees to the left: right is ahead, ahead is left.
+        let axes = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let (out, deg, far) = own_matrix(game, &axes, [10.0, 23.0, 34.0]).unwrap();
+        assert!((deg - 90.0).abs() < 0.1 && (far - 5.0).abs() < 1e-4);
+        assert_eq!(out[..8], [0.0, 1.0, 0.0, 7.0, -1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(out[12..], [10.0, 23.0, 34.0, 1.0]);
+        // The same view: nothing between them.
+        let (_, deg, far) = own_matrix(out, &axes, [10.0, 23.0, 34.0]).unwrap();
+        assert!(deg < 0.1 && far < 1e-4);
+        // Not a camera's: left alone.
+        game[0] = 0.5;
+        assert!(own_matrix(game, &axes, [0.0; 3]).is_none());
+        assert!(own_matrix(ident(), &[[0.0; 3]; 3], [0.0; 3]).is_none());
+    }
+
+    #[test]
+    fn our_own_view_is_counted_from_where_the_frame_is() {
+        // As seen: the character at -27.87, the game's camera a few metres off, a tile further.
+        assert!((same_tile(-27.87, 7.5) - 4.13).abs() < 1e-3);
+        assert!((same_tile(-1.80, -30.0) - -33.80).abs() < 1e-3);
+        // The same tile: nothing changes.
+        assert_eq!(same_tile(25.71, 21.0), 25.71);
+        assert_eq!(same_tile(25.71, f32::NAN), 25.71);
+    }
+
+    #[test]
+    fn our_own_view_is_read_as_it_was_given() {
+        let o = Own {
+            ped: 0x1234_5678,
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            off: [0.1, 0.2, 0.7],
+            moved: [0.3, 0.0, -0.2],
+            origin: [4096.0, -8192.0],
+            fov: 99.0,
+            near: 0.05,
+            seq: 77,
+        };
+        for seq in 0..9 {
+            set_own(Some(Own { seq, ..o }));
+            assert_eq!(own(), Some(Own { seq, ..o }));
+        }
+        // A view with a number that is none is not given.
+        set_own(Some(Own { fov: f32::NAN, ..o }));
+        assert_eq!(own(), None);
+        set_own(Some(o));
+        set_own(None);
+        assert_eq!(own(), None);
     }
 
     #[test]
@@ -996,6 +1506,42 @@ mod tests {
         let mut m = ident();
         m[0] = 2.0;
         assert!(tested(m, TEST_TURN, 0).is_none());
+    }
+
+    #[test]
+    fn the_shape_goes_only_on_frames_of_the_headsets_view() {
+        set_shape(Some((1.08, 99.0)));
+        let asked = SHAPE.load(Ordering::Relaxed);
+        assert_eq!(shape_for(asked, 99.0), Some(1.08));
+        assert_eq!(shape_for(asked, 99.3), Some(1.08));
+        // A cut to a camera of the game's; nothing asked.
+        assert_eq!(shape_for(asked, 60.0), None);
+        assert_eq!(shape_for(asked, f32::NAN), None);
+        assert_eq!(shape_for(0, 0.0), None);
+        // Wider than the picture, for a turn of the head.
+        set_shape(Some((2.3, 99.0)));
+        assert_eq!(shape_for(SHAPE.load(Ordering::Relaxed), 99.0), Some(2.3));
+        // The picture's own shape, nonsense, a scope's view: nothing to do.
+        for no in [
+            (16.0 / 9.0, 99.0),
+            (f32::NAN, 99.0),
+            (0.1, 99.0),
+            (3.5, 99.0),
+            (1.08, 12.0),
+        ] {
+            set_shape(Some(no));
+            assert_eq!(SHAPE.load(Ordering::Relaxed), 0, "{no:?}");
+        }
+    }
+
+    #[test]
+    fn the_shape_page_reads_its_slots() {
+        // xchg [rip+0x78],eax (next 8) -> 0x80; jmp [rip+0x72] at 0x10 (next 0x16) -> 0x88.
+        assert_eq!(0x08 + 0x78, ASPECT_SLOT);
+        assert_eq!(0x16 + 0x72, ORIG_SLOT);
+        // je +4 goes over the vmovd to the jmp.
+        assert_eq!(SHAPE_PAGE_CODE[0x0B] as usize + 0x0C, 0x10);
+        assert_eq!((SHAPE_CALL_RVA & 0xF) + 5, 6);
     }
 
     #[test]

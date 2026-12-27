@@ -4,7 +4,8 @@
 //! Its animations keep that arm hanging; in VR the arm is the player's, and the stock went
 //! through the forearm and hid the fingers. While a gun is there it is drawn on the back
 //! instead, and the hand is free. Only its picture moves (the matrix the game draws it with): for
-//! the game the gun is still in the hand.
+//! the game the gun is still in the hand. In a vehicle the left hand is the one that shoots, and
+//! its gun is left there ([`leave`]).
 //!
 //! [`place`] (pose.rs, once the arms are written) keeps where the back is and which bones are the
 //! left hand's; the matrix's detour asks the game's own table, for the weapons drawn lately
@@ -211,6 +212,13 @@ pub fn place(now: u64, ped: usize, hand: (u16, u16), left: Vec3, right: Vec3, sp
     LEFT_US.store(now, Ordering::Release);
 }
 
+/// The gun of the left hand stays in it: that hand is the one that shoots (in a vehicle).
+pub fn leave() {
+    if LEFT_US.swap(0, Ordering::AcqRel) != 0 || GUN.load(Ordering::Relaxed) != 0 {
+        forget();
+    }
+}
+
 /// The game's function that gives the matrix a thing is drawn with: (where to, the entity, a
 /// flag); says whether it gave one. From Kestrel Next through larp-vr, which take the entry that
 /// only swaps the first two arguments and jumps here.
@@ -320,6 +328,23 @@ pub fn note() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gun_of_the_hand_that_shoots_is_left_there() {
+        let v = Vec3::new;
+        place(
+            1_000,
+            0x10,
+            (3, 9),
+            v(-0.18, 0.0, 0.5),
+            v(0.18, 0.0, 0.5),
+            v(0.0, 0.1, 0.5),
+        );
+        assert_eq!(LEFT_US.load(Ordering::Relaxed), 1_000);
+        GUN.store(0x20, Ordering::Relaxed);
+        leave();
+        assert!(!there() && LEFT_US.load(Ordering::Relaxed) == 0);
+    }
 
     #[test]
     fn the_gun_lies_flat_behind_the_shoulders() {

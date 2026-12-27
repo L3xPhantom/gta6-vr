@@ -34,6 +34,14 @@ pub(crate) struct Config {
     /// How many presented frames ago the game applied the head pose a presented picture was drawn
     /// with (the title's and Darner's pipeline).
     pub delay_frames: u32,
+    /// (0.5.51) The game's view as wide as the eyes see, not as its 16:9 picture: all of its pixels
+    /// on what is seen (needs vivr 0.9.190, and the interface on its own panel).
+    pub square_view: bool,
+    /// How much wider than that (1: just that), for the head's turns.
+    pub square_margin: f32,
+    /// (0.5.52) In a turn of the head to a side, wider still: by what the head turns in this long
+    /// (ms, about what a picture takes to the eyes). 0: never.
+    pub square_turn_ms: f32,
     /// Vertical field of view asked of the game, degrees; 0: the headset's, times `fov_margin`.
     pub fov_v_deg: f32,
     pub fov_margin: f32,
@@ -117,6 +125,9 @@ pub(crate) struct Config {
     pub stick_drive: bool,
     /// (0.5.41) In a vehicle the right grip takes hold of the wheel and the hand turns it (wheel.rs).
     pub wheel_hand: bool,
+    /// (0.5.63) In a car the left grip takes hold of the wheel too, with the hand at it; anywhere
+    /// else it takes the gun (needs `wheel_hand` and the mod 0.9.192).
+    pub wheel_two_hands: bool,
     /// (0.5.48) On foot the left grip held on, with nothing to take, opens the weapon wheel.
     pub grip_wheel: bool,
     /// Where the controllers' left stick walks to on foot (`move_dir` / `direccion_paso`).
@@ -167,12 +178,21 @@ pub(crate) struct Config {
     /// picture as it is, with the head pose that picture was drawn with (the runtime turns it to
     /// the head now); nothing is moved by depth, so there is no gap and no fill at all.
     pub stereo_alternate_pure: bool,
+    /// (0.5.60) With `stereo_alternate`: each eye's pictures go through a DLSS of their own
+    /// (`eyedlss.rs`), so what DLSS keeps from picture to picture is always of the same eye.
+    pub dlss_per_eye: bool,
+    /// (0.5.62) With pure alternate eyes: the other eye of every frame is made by us (othereye.rs)
+    /// and not by PureDark's add-on, which is then only for what this cannot do. Read live.
+    pub own_other_eye: bool,
     /// The game's interface (HUD, menus, map) on a panel of its own, sharp, while the picture is
     /// around the head (needs larp with `LARP_VR_UI=1`; without it nothing changes).
     pub ui_panel: bool,
     /// (0.5.14) Without larp's patch: this DLL takes the HUD itself (`titleui`), on any
     /// larp-based runtime (VODKA...). false = off (the HUD stays in the picture).
     pub ui_capture: bool,
+    /// (0.5.61, 0.5.70) Two faults of the runtime and of the game that close it now and then as it
+    /// starts are kept from happening (`patcher.rs`, `loadscreen.rs`). Read at the start.
+    pub start_fixes: bool,
     /// The panel: metres in front of the head, its width in metres, metres up (negative: down)
     /// from the eyes' height.
     pub ui_distance: f32,
@@ -202,6 +222,9 @@ impl Config {
         mode: Mode::Auto,
         delay_frames: 1,
         fov_v_deg: 0.0,
+        square_view: true,
+        square_margin: 1.2,
+        square_turn_ms: 80.0,
         fov_margin: 1.10,
         image_scale: 1.0,
         fov_horizontal: false,
@@ -235,6 +258,7 @@ impl Config {
         phone_stick: true,
         stick_drive: true,
         wheel_hand: true,
+        wheel_two_hands: true,
         grip_wheel: true,
         move_dir: MoveDir::Hand,
         stereo: false,
@@ -242,7 +266,7 @@ impl Config {
         stereo_near: 0.12,
         stereo_max: 0.03,
         stereo_steps: 48,
-        stereo_width: 2880,
+        stereo_width: 0,
         stereo_show_depth: false,
         puredark_near: 0.75,
         puredark_fast_hand: true,
@@ -254,8 +278,11 @@ impl Config {
         stereo_hooks: true,
         stereo_alternate: false,
         stereo_alternate_pure: false,
+        dlss_per_eye: false,
+        own_other_eye: false,
         ui_panel: true,
         ui_capture: true,
+        start_fixes: true,
         ui_distance: 1.5,
         ui_width: 1.4,
         ui_height: -0.05,
@@ -368,6 +395,13 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.delay_frames = x.min(MAX_DELAY))
                 .is_some(),
             "fov_v_deg" => parse_f32(v, 0.0, 120.0).map(|x| c.fov_v_deg = x).is_some(),
+            "square_view" | "vista_cuadrada" => parse_bool(v).map(|x| c.square_view = x).is_some(),
+            "square_margin" => parse_f32(v, 1.0, 1.5)
+                .map(|x| c.square_margin = x)
+                .is_some(),
+            "square_turn_ms" => parse_f32(v, 0.0, 200.0)
+                .map(|x| c.square_turn_ms = x)
+                .is_some(),
             "fov_margin" => parse_f32(v, 0.8, 1.5).map(|x| c.fov_margin = x).is_some(),
             "image_scale" => parse_f32(v, 0.5, 2.0).map(|x| c.image_scale = x).is_some(),
             "fov_horizontal" => parse_bool(v).map(|x| c.fov_horizontal = x).is_some(),
@@ -468,6 +502,9 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             }
             "phone_stick" | "palanca_movil" => parse_bool(v).map(|x| c.phone_stick = x).is_some(),
             "wheel_hand" | "volante_mano" => parse_bool(v).map(|x| c.wheel_hand = x).is_some(),
+            "wheel_two_hands" | "volante_dos_manos" => {
+                parse_bool(v).map(|x| c.wheel_two_hands = x).is_some()
+            }
             "grip_wheel" | "rueda_agarre" => parse_bool(v).map(|x| c.grip_wheel = x).is_some(),
             "stick_drive" | "conducir_palanca" => {
                 parse_bool(v).map(|x| c.stick_drive = x).is_some()
@@ -515,6 +552,8 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_alternate_pure" | "ojos_alternos_puros" => {
                 parse_bool(v).map(|x| c.stereo_alternate_pure = x).is_some()
             }
+            "own_other_eye" => parse_bool(v).map(|x| c.own_other_eye = x).is_some(),
+            "dlss_per_eye" | "dlss_por_ojo" => parse_bool(v).map(|x| c.dlss_per_eye = x).is_some(),
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
             "stereo_fill_margin" => parse_f32(v, 0.0, 16.0)
                 .map(|x| c.stereo_fill_margin = x)
@@ -524,6 +563,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "ui_panel" | "panel_hud" => parse_bool(v).map(|x| c.ui_panel = x).is_some(),
             "ui_capture" | "hud_propio" => parse_bool(v).map(|x| c.ui_capture = x).is_some(),
+            "start_fixes" => parse_bool(v).map(|x| c.start_fixes = x).is_some(),
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
@@ -657,6 +697,16 @@ pub(crate) fn load(first: bool) {
         c.ui_reticle_size,
         if runtime.is_empty() { "(the system's)" } else { runtime.as_str() }
     );
+    crate::log!(
+        "settings (0.5.52): square_view={} square_margin={} square_turn_ms={}",
+        c.square_view,
+        c.square_margin,
+        c.square_turn_ms
+    );
+    crate::log!("settings (0.5.60): dlss_per_eye={}", c.dlss_per_eye);
+    crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
+    crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
+    crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
 }
 
@@ -681,6 +731,9 @@ mod tests {
         assert_eq!(parse("vibration = off").0.vibration, 0.0);
         let (c, _, bad) = parse("puredark = si\npuredark_baseline = 0,064\n");
         assert!(c.puredark && (c.puredark_baseline - 0.064).abs() < 1e-6 && bad.is_empty());
+        assert!(parse("own_other_eye = true\n").0.own_other_eye && !parse("").0.own_other_eye);
+        assert!(parse("dlss_per_eye = true\n").0.dlss_per_eye && !parse("").0.dlss_per_eye);
+        assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
             parse("direccion_paso = \"cabeza\"").0.move_dir,

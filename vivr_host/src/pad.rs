@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::padmap::Pad;
+use crate::wheel::Steer;
 use crate::{guarded, log};
 
 /// How long the left trigger is let go before a hold's RT (the game draws a gun otherwise).
@@ -125,8 +126,10 @@ struct Shared {
     /// The left hand's heading from the head's (radians, positive to the left), from the
     /// headset thread's newest frame where both poses were good, and when it came.
     hand_turn: Option<(f32, Instant)>,
-    /// (0.5.41) The wheel in the right hand (wheel.rs): the stick's push it stands for, and when.
-    wheel: Option<(i16, Instant)>,
+    /// (0.5.41) The wheel in the hands (wheel.rs): the stick's push it stands for, and when.
+    wheel: Option<(Steer, Instant)>,
+    /// (0.5.63) The left grip is the wheel's (also in a menu, until it opens): not the gun's.
+    left_steers: bool,
     /// For the log: the room step's push was given (mod 0.9.107).
     stepped: bool,
     /// For the log: the stick walks where the left hand points, and when that was last logged.
@@ -264,16 +267,29 @@ pub(crate) fn at_belt() -> bool {
     shared().told(crate::shm::GAME_AT_BELT)
 }
 
-/// The wheel held in the hand (`None`: let go of).
-pub(crate) fn set_wheel(x: Option<i16>) {
+/// The weapon wheel is open over the 3D view: the middle of the interface is part of it.
+pub(crate) fn weapon_wheel() -> bool {
+    shared().told(crate::shm::GAME_WHEEL)
+}
+
+/// (0.5.63) The left hand is at the steering wheel of the car the player drives.
+pub(crate) fn at_wheel() -> bool {
+    shared().told(crate::shm::GAME_AT_WHEEL)
+}
+
+/// The wheel held in the hands (`None`: let go of), and whether the closed left grip is its own.
+pub(crate) fn set_wheel(x: Option<Steer>, left: bool) {
     let mut s = shared();
-    if x.is_some() != s.wheel.is_some() {
+    s.left_steers = left;
+    let held = x.map_or([false; 2], |x| x.hands);
+    if held != s.wheel.map_or([false; 2], |(x, _)| x.hands) {
         log!(
-            "pad: the right hand {}",
-            if x.is_some() {
-                "takes hold of the wheel"
-            } else {
-                "lets go of the wheel"
+            "pad: the wheel is held by {}",
+            match held {
+                [false, false] => "no hand",
+                [true, false] => "the left hand",
+                [false, true] => "the right hand",
+                [true, true] => "both hands",
             }
         );
     }
@@ -306,6 +322,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     menu_rest: false,
     hand_turn: None,
     wheel: None,
+    left_steers: false,
     stepped: false,
     hand_walk: false,
     hand_walk_logged: None,
@@ -589,13 +606,13 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 && crate::config::get().stick_drive
                 && s.seated();
             if driving {
-                merged = crate::padmap::drive(merged, quest, real);
-                // (0.5.41) The wheel in the hand; the stick still steers when pushed further.
-                if let Some((x, _)) = s.wheel.filter(|(_, at)| at.elapsed() < STRAFE_STALE) {
-                    if i32::from(x).abs() > i32::from(merged.lx).abs() {
-                        merged.lx = x;
-                    }
-                }
+                let wheel = s.wheel.filter(|(_, at)| at.elapsed() < STRAFE_STALE);
+                let hands = if s.left_steers {
+                    crate::padmap::no_gun(quest)
+                } else {
+                    quest
+                };
+                merged = crate::padmap::drive(merged, hands, real, wheel.map(|(x, _)| x.push));
                 // (0.5.40) LB and RB asked for with the right stick pressed.
                 merged.buttons |= quest.chord;
                 // On a bike the mod sends the body's lean: the stick's ahead and back are free.
@@ -635,7 +652,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 log!(
                     "pad: {}",
                     if driving {
-                        "in a vehicle: the left stick drives (ahead gas, back brake), left grip = the gun (the mod), left trigger = RB (shoot), right trigger = A (handbrake)"
+                        "in a vehicle: the left stick drives (ahead gas, back brake), left grip = the gun (the mod) or, at the wheel, the wheel, left trigger = RB (shoot), right trigger = A (handbrake)"
                     } else {
                         "out of the vehicle: the triggers and grips are as on foot again"
                     }

@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANG
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use crate::capture::Frame;
 use crate::log;
@@ -354,7 +354,7 @@ pub(crate) fn is_linear_source(format: DXGI_FORMAT) -> bool {
 }
 
 /// A plain 2D shader view of `format`.
-fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+pub(crate) fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -455,8 +455,12 @@ pub(crate) struct Renderer {
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
     afw_busy: u64,
+    /// (0.5.62) The other eye made by us (`own_other_eye`): one list at a time too (`afw_busy`).
+    own: crate::othereye::OtherEye,
     /// The last stereo draw had its other eye made by PureDark.
     warped: bool,
+    /// (0.5.67) The last made picture was `own_other_eye`'s, not PureDark's (for the log).
+    own_made: bool,
 }
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
@@ -831,7 +835,9 @@ impl Renderer {
             ui: None,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
+            own: Default::default(),
             warped: false,
+            own_made: false,
         })
     }
 
@@ -1099,6 +1105,9 @@ impl Renderer {
                         self.keep.push((value, frame.tex.clone()));
                         if let Some(depth) = &frame.depth {
                             self.keep.push((value, depth.tex.clone()));
+                            if let Some(motion) = &depth.motion {
+                                self.keep.push((value, motion.clone()));
+                            }
                         }
                         if let Some(ui) = &frame.ui {
                             self.keep.push((value, ui.tex.clone()));
@@ -1316,6 +1325,15 @@ impl Renderer {
         self.warped
     }
 
+    /// (0.5.67) Who made the last picture of the other eye.
+    pub(crate) fn maker(&self) -> &'static str {
+        if self.own_made {
+            "own_other_eye"
+        } else {
+            "puredark"
+        }
+    }
+
     /// (0.5.19) PureDark AFW, in the open list after `begin`: the eye `frame` was not drawn for
     /// gets the plugin's picture as t2 (the views and state `begin` set are put back after the
     /// plugin's passes). None: not used for this frame.
@@ -1325,31 +1343,45 @@ impl Renderer {
         other: Option<&Frame>,
         stereo: &Stereo,
     ) -> Option<(usize, crate::afw::Warped, bool)> {
+        let cfg = crate::config::get();
+        if !cfg.own_other_eye && self.completed() >= self.afw_busy {
+            self.own.rest();
+        }
         if !(stereo.pure && stereo.afw_baseline > 0.0) {
             return None;
         }
         let e = drawn_for(frame.eye)?;
         // One list with the plugin's work on the card at a time (a short wait, else not now).
-        if self.completed() < self.afw_busy {
-            if self
-                .read_fence
-                .SetEventOnCompletion(self.afw_busy, self.event)
-                .is_err()
-                || WaitForSingleObject(self.event, 20) != WAIT_OBJECT_0
-            {
-                crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return None;
-            }
+        if !self.wait_for(self.afw_busy, 20) {
+            crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return None;
         }
-        let warped = self.afw.record(
-            &self.device,
-            &self.queue,
-            &self.list,
-            frame,
-            other,
-            stereo.bars,
-            stereo.afw_baseline,
-        );
+        let mut warped = None;
+        if cfg.own_other_eye {
+            warped = self.own.record(
+                &self.device,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
+        let own_made = warped.is_some();
+        // (While our shaders are made, the plugin goes on if it was at work, but is not started for
+        // that second.)
+        let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
+        if warped.is_none() && cfg.puredark && !not_yet {
+            warped = self.afw.record(
+                &self.device,
+                &self.queue,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
         // The plugin set its own heaps and signatures: `begin`'s again.
         let a = self.next_allocator;
         let mut srv_gpu = self.srv_heap.GetGPUDescriptorHandleForHeapStart();
@@ -1385,6 +1417,7 @@ impl Renderer {
             // (0.5.24) Filled and checked by the plugin's pass: shown as it is.
             own_old = old.is_some() && w.raw.is_some() && !w.checked;
             self.warped = true;
+            self.own_made = own_made;
         }
         self.list.SetGraphicsRootSignature(&self.root);
         self.list.SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);
@@ -1394,23 +1427,29 @@ impl Renderer {
         warped.map(|w| (e, w, own_old))
     }
 
-    /// Waits (at most `ms`) until the card has finished every draw sent. Returns whether it has.
-    pub(crate) fn wait_idle(&mut self, ms: u32) -> bool {
+    /// Waits (at most `ms`) until the card has got to `value` of our fence. Returns whether it has.
+    fn wait_for(&self, value: u64, ms: u32) -> bool {
+        if self.completed() >= value {
+            return true;
+        }
         // SAFETY: plain calls on live objects; the event is ours.
         unsafe {
-            if self.completed() < self.last_signalled {
-                if self
-                    .read_fence
-                    .SetEventOnCompletion(self.last_signalled, self.event)
-                    .is_err()
-                {
-                    return false;
-                }
-                if WaitForSingleObject(self.event, ms) != WAIT_OBJECT_0 {
-                    log!("headset: the card did not finish the last draw in {ms} ms");
-                    return false;
-                }
-            }
+            // (0.5.62) A wait before this one that gave up leaves its event to come: put out first,
+            // and what counts is the fence.
+            let _ = ResetEvent(self.event);
+            self.read_fence
+                .SetEventOnCompletion(value, self.event)
+                .is_ok()
+                && WaitForSingleObject(self.event, ms) == WAIT_OBJECT_0
+                && self.completed() >= value
+        }
+    }
+
+    /// Waits (at most `ms`) until the card has finished every draw sent. Returns whether it has.
+    pub(crate) fn wait_idle(&mut self, ms: u32) -> bool {
+        if !self.wait_for(self.last_signalled, ms) {
+            log!("headset: the card did not finish the last draw in {ms} ms");
+            return false;
         }
         self.keep.clear();
         true
@@ -1430,6 +1469,11 @@ impl Drop for Renderer {
             if let Some(t) = self.eyes.take() {
                 std::mem::forget(t);
             }
+            if let Some(t) = self.ui.take() {
+                std::mem::forget(t);
+            }
+            std::mem::forget(std::mem::take(&mut self.own));
+            std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
         // SAFETY: the event is ours and no longer waited on.
         unsafe {
@@ -1444,14 +1488,14 @@ impl Drop for Renderer {
 /// a dump of the game (`dump.rs`; folder in `VR_DUMP`) or, without one, from a made-up scene, and
 /// writes them as BMP files into the folder in `VR_OUT`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::depth::Depth;
     use std::path::{Path, PathBuf};
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
 
-    unsafe fn run(
+    pub(crate) unsafe fn run(
         device: &ID3D12Device,
         queue: &ID3D12CommandQueue,
         f: impl FnOnce(&ID3D12GraphicsCommandList),
@@ -1558,7 +1602,7 @@ mod tests {
     }
 
     /// A texture holding `data` (rows of `width` pixels of 4 bytes), readable by a pixel shader.
-    unsafe fn upload(
+    pub(crate) unsafe fn upload(
         device: &ID3D12Device,
         queue: &ID3D12CommandQueue,
         width: u32,
@@ -1612,11 +1656,12 @@ mod tests {
         tex
     }
 
-    /// The pixels of a render target (rows of 4 bytes a pixel).
-    unsafe fn download(
+    /// The pixels of a texture in `state` (rows of 4 bytes a pixel).
+    pub(crate) unsafe fn download(
         device: &ID3D12Device,
         queue: &ID3D12CommandQueue,
         tex: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
     ) -> Vec<u8> {
         let desc = tex.GetDesc();
         let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
@@ -1631,7 +1676,7 @@ mod tests {
         run(device, queue, |list| {
             list.ResourceBarrier(&[crate::capture::transition(
                 tex,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                state,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
             list.CopyTextureRegion(
@@ -1645,7 +1690,7 @@ mod tests {
             list.ResourceBarrier(&[crate::capture::transition(
                 tex,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                state,
             )]);
         });
         let mut at: *mut c_void = std::ptr::null_mut();
@@ -1779,6 +1824,7 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap_or(1920);
         let mut fov_deg = 104.0f32;
+        let mut shape = 0.0f32;
         let fill: f32 = std::env::var("VR_FILL")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1826,6 +1872,7 @@ mod tests {
                 if let Some(f) = info_value(&info, "fov_deg").filter(|f| *f >= 30.0) {
                     fov_deg = f;
                 }
+                shape = info_value(&info, "aspect").unwrap_or(0.0);
                 (
                     color,
                     (w, h),
@@ -1844,7 +1891,8 @@ mod tests {
             eye_width,
             (u64::from(h) * u64::from(eye_width) / u64::from(w)) as u32,
         );
-        let (th, _) = crate::math::fov_tangents(fov_deg, w, h, false, 1.0);
+        let aspect = crate::capture::view_aspect(shape, w, h);
+        let (th, _) = crate::math::fov_tangents(fov_deg, aspect, false, 1.0);
         let stereo = Stereo {
             k: crate::math::stereo_shift(0.064 * strength, near, th),
             max_shift,
@@ -1946,6 +1994,7 @@ mod tests {
                 eye: eye_of_dump,
                 stamp: 0,
                 cam: None,
+                aspect,
             };
             // The other eye's last picture, from its own dump (same sizes).
             let other: Option<Frame> = other_dump.as_ref().map(|dir| {
@@ -1999,6 +2048,7 @@ mod tests {
                     eye: 3 - eye_of_dump.clamp(1, 2),
                     stamp: 0,
                     cam: None,
+                    aspect,
                 }
             });
             let mut value = 0u64;
@@ -2023,7 +2073,7 @@ mod tests {
                         &out.join(format!("{name}_{eye}.bmp")),
                         eye_w,
                         eye_h,
-                        &download(&device, &queue, tex),
+                        &download(&device, &queue, tex, D3D12_RESOURCE_STATE_RENDER_TARGET),
                     );
                 }
             };
@@ -2069,7 +2119,7 @@ mod tests {
                 &out.join("mono.bmp"),
                 eye_w,
                 eye_h,
-                &download(&device, &queue, &both),
+                &download(&device, &queue, &both, D3D12_RESOURCE_STATE_RENDER_TARGET),
             );
         }
     }

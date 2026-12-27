@@ -1,6 +1,6 @@
 # Protocolo de pose VR (VRP1, VRG1 y VRH1)
 
-Tres bloques de memoria compartida entre `vivr_host.dll` (la parte de las gafas, que Darner
+Bloques de memoria compartida entre `vivr_host.dll` (la parte de las gafas, que Darner
 carga desde `%LOCALAPPDATA%\darner\mods`) y el mod `vivr` (la parte del juego). Los tres los
 **crea el host** cuando Darner hace su ventana de imagen. Como el juego corre dentro del proceso
 de Darner, el mod los abre con `OpenFileMappingW` + `MapViewOfFile` (resueltos con
@@ -24,7 +24,7 @@ en cada llamada del hook.
 | 24     | f32 x4   | orient       | cuaternión OpenXR (x, y, z, w): +X derecha, +Y arriba, -Z delante |
 | 40     | f32 x3   | pos          | metros, espacio LOCAL de OpenXR |
 | 52     | f32      | ipd          | metros |
-| 56     | f32 x4   | fov_left     | campo de visión con que debe dibujar el juego: angleLeft, angleRight, angleUp, angleDown (radianes). El mod usa `angleUp - angleDown` como FOV vertical (entre 60 y 120 grados) |
+| 56     | f32 x4   | fov_left     | campo de visión con que debe dibujar el juego: angleLeft, angleRight, angleUp, angleDown (radianes). El mod usa `angleUp - angleDown` como FOV vertical (entre 60 y 120 grados). Desde vivr 0.9.190 también usa los horizontales: la forma de la vista es (tan angleRight - tan angleLeft) / (tan angleUp - tan angleDown). El host 0.5.51 pide una más estrecha que 16:9 con `square_view`; con 16:9 (hosts anteriores, o cuando no procede) el mod deja la del juego. El host 0.5.52 la ensancha un momento, también por encima de 16:9, mientras la cabeza gira rápido (`square_turn_ms`); el mod la acepta hasta 2,6 desde vivr 0.9.191 |
 | 72     | f32 x4   | fov_right    | igual que fov_left |
 | 88     | u32      | eye          | 0 (reservado para AER) |
 | 92     | u32      | frame        | contador de fotogramas de las gafas |
@@ -49,7 +49,7 @@ se dibujó, y pasa a pantalla plana cuando el mod no está girando la cámara co
 | 0      | u32      | magic        | `0x31475256` ("VRG1"), lo pone el host |
 | 4      | u32      | version      | 1 |
 | 8      | u32      | seq          | seqlock |
-| 12     | u32      | flags        | bit0: la cámara del mod está en pantalla y esta llamada la giró con una pose de las gafas; bit 1 (valor 2) GAME_STRAFE: a pie, con un arma en la mano y el stick de lado o hacia atrás; el host mantiene el gatillo izquierdo (apuntar) mientras esté puesto y las llamadas del mod sigan llegando (caduca a los 300 ms). bit 2 (valor 4) GAME_SNAP (mod 0.9.26, host 0.4.3): giro por pasos; mientras esté puesto (y las llamadas sigan llegando, 300 ms) el host no da al juego el empuje lateral de la palanca derecha de los mandos y le da `turn_rx` en su lugar. Bits 3 y 4 (valores 8 y 16) GAME_HOLSTER_L / GAME_HOLSTER_R (mod 0.9.61, host 0.5.1): la mano izquierda / derecha está en una funda del cuerpo (holster.rs); el host no da al juego ese agarre como LB/RB (retrasa 80 ms cada pulsación del agarre de los mandos para saberlo) y hace vibrar el mando al entrar. Bit 5 (valor 32) GAME_ON_FOOT (mod 0.9.87, host 0.5.4): VR encendido, el jugador va a pie (no en vehículo) y el menú VR está cerrado; con `move_dir = hand` en el host (y las llamadas del mod llegando, 300 ms) el host gira la palanca izquierda de los mandos Quest (no la de un mando de Xbox) por d = yaw de la mano izquierda - yaw de la cabeza (sobre +Y, positivo a la izquierda), para que empujar hacia delante lleve hacia donde apunta la mano izquierda. El mod lo quita en cualquier otro caso y al apagar VR. El menú VR no usa un bit: usa el contador del offset 60. Bit 7 GAME_ROOM_STEP: el empuje de los offsets 44 y 48. Bit 8: en un vehículo. Bit 9 GAME_FISTS: a pie con las manos vacías. Bit 10 GAME_PHONE (mod 0.9.164, host 0.5.32): móvil fuera; la palanca derecha es la cruceta y B es B. Bit 11 GAME_RB (0.9.166, 0.5.33): nadando o con comida en la mano; el agarre derecho llega como RB aunque `right_grip = false`. Bit 12 GAME_USING (0.9.167, 0.5.34): a pie usando algo (un cajero); los botones son los del juego. Bit 13 GAME_NO_B (0.9.168, 0.5.36): el móvil está saliendo o guardándose; el juego no recibe B.; bits 16 a 23 (mod 0.9.174, host 0.5.37): el último disparo, bits 16-18 cuenta, 19-22 tipo de arma, 23 la mano izquierda la sujeta |
+| 12     | u32      | flags        | bit0: la cámara del mod está en pantalla y esta llamada la giró con una pose de las gafas; bit 1 (valor 2) GAME_STRAFE: a pie, con un arma en la mano y el stick de lado o hacia atrás; el host mantiene el gatillo izquierdo (apuntar) mientras esté puesto y las llamadas del mod sigan llegando (caduca a los 300 ms). bit 2 (valor 4) GAME_SNAP (mod 0.9.26, host 0.4.3): giro por pasos; mientras esté puesto (y las llamadas sigan llegando, 300 ms) el host no da al juego el empuje lateral de la palanca derecha de los mandos y le da `turn_rx` en su lugar. Bits 3 y 4 (valores 8 y 16) GAME_HOLSTER_L / GAME_HOLSTER_R (mod 0.9.61, host 0.5.1): la mano izquierda / derecha está en una funda del cuerpo (holster.rs); el host no da al juego ese agarre como LB/RB (retrasa 80 ms cada pulsación del agarre de los mandos para saberlo) y hace vibrar el mando al entrar. Bit 5 (valor 32) GAME_ON_FOOT (mod 0.9.87, host 0.5.4): VR encendido, el jugador va a pie (no en vehículo) y el menú VR está cerrado; con `move_dir = hand` en el host (y las llamadas del mod llegando, 300 ms) el host gira la palanca izquierda de los mandos Quest (no la de un mando de Xbox) por d = yaw de la mano izquierda - yaw de la cabeza (sobre +Y, positivo a la izquierda), para que empujar hacia delante lleve hacia donde apunta la mano izquierda. El mod lo quita en cualquier otro caso y al apagar VR. El menú VR no usa un bit: usa el contador del offset 60. Bit 7 GAME_ROOM_STEP: el empuje de los offsets 44 y 48. Bit 8: en un vehículo. Bit 9 GAME_FISTS: a pie con las manos vacías. Bit 10 GAME_PHONE (mod 0.9.164, host 0.5.32): móvil fuera; la palanca derecha es la cruceta y B es B. Bit 11 GAME_RB (0.9.166, 0.5.33): nadando o con comida en la mano; el agarre derecho llega como RB aunque `right_grip = false`. Bit 12 GAME_USING (0.9.167, 0.5.34): a pie usando algo (un cajero); los botones son los del juego. Bit 13 GAME_NO_B (0.9.168, 0.5.36): el móvil está saliendo o guardándose; el juego no recibe B.; bits 16 a 23 (mod 0.9.174, host 0.5.37): el último disparo, bits 16-18 cuenta, 19-22 tipo de arma, 23 la mano izquierda la sujeta. Bit 29 (valor 536870912) GAME_WHEEL (mod 0.9.188, host 0.5.49): la rueda de armas está abierta sobre la vista 3D (la cámara del mod está apagada y el mod pone su vista en cada fotograma); el host deja ver el centro del panel aunque `ui_hide_reticle` esté puesto. Bit 30 (valor 1073741824) GAME_AT_WHEEL (mod 0.9.192, host 0.5.63): el jugador conduce un coche y el mando izquierdo está donde el volante; si su agarre se cierra ahí coge el volante (el host no da ese agarre al mod: `grip` 0 en VRH1), y si no, la pistola |
 | 16     | u32      | applied_seq  | el `seq` de VRP1 de la pose aplicada (0: ninguna) |
 | 20     | u32      | calls        | cuenta las llamadas que giraron la cámara |
 | 24     | f32      | fov_deg      | FOV vertical puesto a la cámara, en grados |
@@ -94,6 +94,26 @@ mismo espacio LOCAL que la cabeza de VRP1 y para el mismo instante), `trigger` f
 Si `seq` no cambia en 500 ms, o a una mano le faltan los bits 0 y 1, el mod deja ese brazo a la
 animacion del juego. El mod usa la mano respecto a la cabeza (`pos` de la mano menos `pos` de
 VRP1), girada igual que gira la camara, y la pone a esa distancia de la camara del juego.
+
+## VRC1: la cámara de cada fotograma (`Local\VivrCam1`, 784 bytes, versión 2)
+
+La **crea** el host (0.5.19 o posterior; desde 0.5.51 siempre, antes solo con `puredark`) y la **escribe** el
+mod (0.9.143 o posterior) en cada fotograma que arma el juego. Cabecera de 16 bytes: 0 magic `0x31435256`
+("VRC1"), 4 versión, 8 la cuenta más nueva. Luego 8 huecos de 96 bytes en 16 + (cuenta % 8) * 96:
+
+| Offset | Tipo     | Campo   | Notas |
+|-------:|----------|---------|-------|
+| 0      | u32      | cuenta  | la misma que en VRG1; se escribe la última (0 mientras se rellena) |
+| 4      | u32      | eye     | 0 ninguno, 1 izquierdo, 2 derecho |
+| 8      | f32      | fov_deg | FOV vertical en grados |
+| 12     | f32 x2   | near, far | metros |
+| 20     | u32      | seq     | el `seq` de VRP1 de la pose con que se dibujó |
+| 24     | f32 x16  | matriz  | filas derecha, delante, arriba, lugar (mundo, Z arriba) |
+| 88     | f32      | aspect  | (versión 2, vivr 0.9.190, host 0.5.51) forma de la vista (ancho entre alto, en tangentes) si no es la de la imagen; 0: la de la imagen. La imagen llega entonces comprimida a lo ancho y el host la enseña con sus ángulos |
+| 92     | 4 bytes  | reservado | a cero |
+
+La versión 2 solo da uso a un campo reservado: un mod o un host de antes dejan el 88 a cero y la imagen
+sigue siendo 16:9.
 
 ## VRV1: qué enseñan las gafas (`Local\VivrView1`, 24 bytes)
 

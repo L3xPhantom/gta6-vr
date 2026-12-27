@@ -4,7 +4,8 @@
 //! Asked for by making a file `viper_vr_host.dump` beside the log. Its text is the folder the
 //! files go to (empty: the log's folder). The file is removed when it is seen. Written:
 //! `estereo_color_<w>x<h>_f<format>.raw` (rows of 4-byte pixels), `estereo_depth_<w>x<h>.f32`
-//! (rows of 32-bit floats) and `estereo_info.txt`.
+//! (rows of 32-bit floats), `estereo_motion_<w>x<h>.rg16f` (0.5.60: the motion DLSS was given,
+//! rows of two 16-bit floats) and `estereo_info.txt`, with that frame's camera.
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -22,10 +23,11 @@ use crate::log;
 /// Presents left in which a picture with depth is waited for (0: no dump asked for).
 static ARMED: AtomicU32 = AtomicU32::new(0);
 static OUT: Mutex<Option<PathBuf>> = Mutex::new(None);
-/// A pair asked for (`viper_vr_host.dump2`: two pictures in a row, into subfolders a and b, for
-/// alternate-eye stereo): pictures still to take after the one being taken (0: a single dump).
+/// Pictures in a row asked for (`vivr_host.dump2`: into subfolders a, b and c, for alternate-eye
+/// stereo; three, so that each eye is the later one in two of them): pictures still to take after
+/// the one being taken (0: a single dump).
 static PAIR_LEFT: AtomicU32 = AtomicU32::new(0);
-/// Which picture of the pair is being taken (0: not a pair, 1 the first, 2 the second).
+/// Which of them is being taken (0: a single dump, 1 the first...).
 static PAIR_AT: AtomicU32 = AtomicU32::new(0);
 
 const TRIES: u32 = 240;
@@ -40,7 +42,8 @@ pub(crate) fn poll(presents: u64) {
     if left > 0 {
         if left == 1 {
             depth::DUMP_WANTS.store(false, Ordering::Relaxed);
-            log!("dump: no picture with depth came in {TRIES} presents: nothing written (is the upscaler DLSS, and stereo_hooks on?)");
+            let had = PAIR_AT.load(Ordering::Relaxed).saturating_sub(1);
+            log!("dump: no picture with depth came in {TRIES} presents: {had} written (is the upscaler DLSS, and stereo_hooks on?)");
         }
         ARMED.store(left - 1, Ordering::Relaxed);
         return;
@@ -59,7 +62,7 @@ pub(crate) fn poll(presents: u64) {
         return;
     };
     let _ = std::fs::remove_file(&ask);
-    PAIR_LEFT.store(u32::from(is_pair), Ordering::Relaxed);
+    PAIR_LEFT.store(if is_pair { 2 } else { 0 }, Ordering::Relaxed);
     PAIR_AT.store(u32::from(is_pair), Ordering::Relaxed);
     let folder = text.trim().trim_start_matches('\u{feff}').trim_matches('"');
     let out = if folder.is_empty() {
@@ -79,12 +82,16 @@ pub(crate) struct Pending {
     color_format: i32,
     depth: ID3D12Resource,
     depth_fp: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    motion: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    /// Lines on the frame the motion is of, for `estereo_info.txt`.
+    of: String,
     used: (u32, u32),
     serial: u64,
     fov_deg: f32,
+    aspect: f32,
     /// The eye the mod drew it for (0 none, 1 left, 2 right).
     eye: u8,
-    /// In a pair: 1 the first (subfolder a), 2 the second (b); 0 not a pair.
+    /// Of pictures in a row: 1 the first (subfolder a), 2 the second (b)...; 0 a single one.
     pair_at: u32,
 }
 
@@ -164,29 +171,44 @@ pub(crate) unsafe fn record(
     back: &ID3D12Resource,
     back_desc: &D3D12_RESOURCE_DESC,
     depth: Option<&Depth>,
-    fov_deg: f32,
+    (fov_deg, aspect): (f32, f32),
     eye: u8,
 ) -> Option<Pending> {
     let depth = depth?;
     let (color, color_fp) = readback(device, back_desc)?;
     let (depth_buf, depth_fp) = readback(device, &depth.tex.GetDesc())?;
+    let motion = depth
+        .motion
+        .as_ref()
+        .and_then(|m| readback(device, &m.GetDesc()));
     copy_out(list, back, &color, color_fp);
-    list.ResourceBarrier(&[transition(
-        &depth.tex,
-        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-        D3D12_RESOURCE_STATE_COPY_SOURCE,
-    )]);
-    copy_out(list, &depth.tex, &depth_buf, depth_fp);
-    list.ResourceBarrier(&[transition(
-        &depth.tex,
-        D3D12_RESOURCE_STATE_COPY_SOURCE,
-        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-    )]);
+    let read = |tex: &ID3D12Resource, buf: &ID3D12Resource, fp| {
+        let (shown, copied) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        );
+        list.ResourceBarrier(&[transition(tex, shown, copied)]);
+        copy_out(list, tex, buf, fp);
+        list.ResourceBarrier(&[transition(tex, copied, shown)]);
+    };
+    read(&depth.tex, &depth_buf, depth_fp);
+    if let (Some(tex), Some((buf, fp))) = (&depth.motion, &motion) {
+        read(tex, buf, *fp);
+    }
+    let count = depth.frame.map_or(0, |f| f.count);
+    let of = format!(
+        "jitter = {:?}\nmv_scale = {:?}\ndepth_frame = {count}\ndepth_eye = {}\ndepth_camera = {:?}\n",
+        depth.jitter,
+        depth.mv_scale,
+        depth.frame.map_or(0, |f| f.eye),
+        crate::cam::lookup(count)
+    );
     let pair_at = PAIR_AT.load(Ordering::Relaxed);
-    if PAIR_LEFT.load(Ordering::Relaxed) > 0 {
+    let more = PAIR_LEFT.load(Ordering::Relaxed);
+    if more > 0 {
         // The next picture is taken too.
-        PAIR_LEFT.store(0, Ordering::Relaxed);
-        PAIR_AT.store(2, Ordering::Relaxed);
+        PAIR_LEFT.store(more - 1, Ordering::Relaxed);
+        PAIR_AT.store(pair_at + 1, Ordering::Relaxed);
         ARMED.store(TRIES, Ordering::Relaxed);
     } else {
         PAIR_AT.store(0, Ordering::Relaxed);
@@ -199,9 +221,12 @@ pub(crate) unsafe fn record(
         color_format: back_desc.Format.0,
         depth: depth_buf,
         depth_fp,
+        motion,
+        of,
         used: depth.used,
         serial: depth.serial,
         fov_deg,
+        aspect,
         eye,
         pair_at,
     })
@@ -238,6 +263,7 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
     let out = match p.pair_at {
         1 => out.join("a"),
         2 => out.join("b"),
+        3 => out.join("c"),
         _ => out,
     };
     let spawned = std::thread::Builder::new().name("vivr_host dump".into()).spawn(move || {
@@ -263,11 +289,20 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
                 let (dw, dh) = (p.depth_fp.Footprint.Width, p.depth_fp.Footprint.Height);
                 let color_name = format!("estereo_color_{cw}x{ch}_f{}.raw", p.color_format);
                 let depth_name = format!("estereo_depth_{dw}x{dh}.f32");
-                let info = format!(
-                    "color = {color_name}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {}\ndepth = {depth_name}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\neye = {}\n",
-                    p.color_format, p.used.0, p.used.1, p.serial, p.fov_deg, p.eye
+                let motion = p.motion.as_ref().and_then(|(buffer, fp)| {
+                    let (w, h) = (fp.Footprint.Width, fp.Footprint.Height);
+                    Some((format!("estereo_motion_{w}x{h}.rg16f"), rows(buffer, fp, 4)?))
+                });
+                let mut info = format!(
+                    "color = {color_name}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {}\ndepth = {depth_name}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\naspect = {}\neye = {}\n",
+                    p.color_format, p.used.0, p.used.1, p.serial, p.fov_deg, p.aspect, p.eye
                 );
+                info.push_str(&p.of);
+                if let Some((name, _)) = &motion {
+                    info.push_str(&format!("motion = {name}\n"));
+                }
                 let ok = std::fs::write(out.join(&color_name), &color).is_ok()
+                    && motion.is_none_or(|(name, m)| std::fs::write(out.join(name), m).is_ok())
                     && std::fs::write(out.join(&depth_name), &depth).is_ok()
                     && std::fs::write(out.join("estereo_info.txt"), info).is_ok();
                 if ok {

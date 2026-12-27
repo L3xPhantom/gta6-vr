@@ -143,6 +143,7 @@ pub(crate) fn install() {
         Some(old) => {
             ORIG_LOAD_LIBRARY_EX_W.store(old, Ordering::SeqCst);
             log!("loader: waiting for the game's executable (import kernel32.dll!LoadLibraryExW of {})", crate::logger::exe_name());
+            crate::patcher::install();
         }
         None => {
             log!("loader: {} does not import kernel32.dll!LoadLibraryExW: looking for the game among the loaded modules instead", crate::logger::exe_name());
@@ -157,7 +158,27 @@ unsafe extern "system" fn hook_load_library_ex_w(
     flags: u32,
 ) -> *mut c_void {
     let orig: LoadLibraryExW = std::mem::transmute(ORIG_LOAD_LIBRARY_EX_W.load(Ordering::SeqCst));
+    // (0.5.61) The runtime's patcher sees the game only once it is loaded, and nobody else touches
+    // it (neither we nor, as it is this thread that would, the runtime) until the patcher is done.
+    let mut load = None;
+    if !DONE.load(Ordering::SeqCst) {
+        crate::guarded("the look for the runtime's patcher", || {
+            load = crate::patcher::load_begins();
+        });
+    }
     let module = orig(name, file, flags);
+    // A load that failed has nothing to show (and no headers to read).
+    let id = (!module.is_null())
+        .then(|| pe_id(module as usize))
+        .flatten();
+    if let (Some(load), Some((stamp, size))) = (load, id) {
+        let game = (stamp, size) == (game::TIMESTAMP, game::SIZE_OF_IMAGE);
+        crate::guarded("the start of the game", || {
+            if load.ends((module as usize, size), game) {
+                crate::loadscreen::install(module as usize);
+            }
+        });
+    }
     if !module.is_null() && !DONE.load(Ordering::SeqCst) {
         check(module as usize);
     }
@@ -236,6 +257,7 @@ fn check(base: usize) {
     let looks_like_game = is_game || has_section(base, &viper_layout::SECTION_NAME);
     if is_game {
         crate::titleui::game_mapped(base);
+        crate::eyedlss::game_mapped(base);
     }
     if !looks_like_game || DONE.swap(true, Ordering::SeqCst) {
         return;
@@ -584,7 +606,7 @@ unsafe fn write_abs_jmp(at: usize, target: usize) {
 }
 
 /// A read-write-execute page within reach of a `jmp rel32` from `site`.
-fn alloc_near(site: usize) -> Option<usize> {
+pub(crate) fn alloc_near(site: usize) -> Option<usize> {
     const GRAN: usize = 0x1_0000;
     const REACH: usize = 0x7000_0000;
     let lo_limit = site.saturating_sub(REACH);

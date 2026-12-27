@@ -877,7 +877,11 @@ pub unsafe fn pose_hand(
     } else {
         None
     };
-    let gun = k == 1 && ARMED.load(Ordering::Relaxed) != 0;
+    // The hand that shoots holds the gun: the right one, and in a vehicle the left one, whose
+    // fingers are the game's own round it (the learnt grips are the right hand's).
+    let armed = ARMED.load(Ordering::Relaxed) != 0;
+    let gun = k == 1 && armed;
+    let holds = gun || (armed && crate::pose::gun_hand() == k);
     let support = if now.saturating_sub(SUPPORT_US[k].load(Ordering::Relaxed)) <= SUPPORT_US_MAX {
         f32::from_bits(SUPPORT_W[k].load(Ordering::Relaxed))
     } else {
@@ -888,7 +892,7 @@ pub unsafe fn pose_hand(
             if b.is_some() {
                 WITH_BITS[k].fetch_add(1, Ordering::Relaxed);
             }
-            want_of(t, g, b, gun)
+            want_of(t, g, b, holds)
         }
         None => {
             NO_INPUT[k].fetch_add(1, Ordering::Relaxed);

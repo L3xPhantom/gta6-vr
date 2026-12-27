@@ -14,7 +14,7 @@
 
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use openxr_sys as xr;
@@ -549,6 +549,8 @@ struct Shown {
     fov_deg: f32,
     width: u32,
     height: u32,
+    /// (0.5.51) The shape of the view in it (`Frame::aspect`).
+    aspect: f32,
     /// It is in the two eye swapchains (a picture for each eye), not in the one for both.
     stereo: bool,
     /// (0.5.12, pure alternate eyes) Each eye's picture is its own, drawn with its own head pose
@@ -625,6 +627,8 @@ struct Session<'a> {
     /// The swapchain of the interface panel, and when an interface was last drawn into it.
     ui_chain: Option<Chain>,
     ui_drawn_at: Option<Instant>,
+    /// (0.5.53) Height over width of the picture that interface covers.
+    ui_shape: f32,
     /// The left controller, for what is shown on the wrist, and whether it was shown.
     wrist_hand: Option<Pose>,
     /// (0.5.42) The rings of light (marks.rs): what the mod says, and their picture (made once;
@@ -647,6 +651,12 @@ struct Session<'a> {
     head: Option<Pose>,
     /// The vertical field of view asked of the game (degrees).
     game_fov_deg: f32,
+    /// (0.5.51) The shape of the view last asked of the game (0: its picture's), for the log; and
+    /// the picture is around the head with the interface out of it.
+    square: f32,
+    square_ok: bool,
+    /// (0.5.52) Wider while the head turns (`square_turn_ms`).
+    turn_wide: crate::turnwide::TurnWide,
     pose_published: bool,
     last_head_seq: u32,
     /// (0.5.18) The head pose given to the game, smoothed (`head_filter`).
@@ -845,6 +855,7 @@ impl<'a> Session<'a> {
             eye_key: (0, 0, 0),
             ui_chain: None,
             ui_drawn_at: None,
+            ui_shape: math::UI_SHAPE,
             wrist_hand: None,
             marks: Default::default(),
             marks_chain: None,
@@ -859,6 +870,9 @@ impl<'a> Session<'a> {
             history: vec![(0, Pose::IDENTITY); HISTORY],
             head: None,
             game_fov_deg: 0.0,
+            square: 0.0,
+            square_ok: false,
+            turn_wide: crate::turnwide::TurnWide::default(),
             pose_published: false,
             last_head_seq: 0,
             head_filter: crate::headfilter::HeadFilter::default(),
@@ -1120,9 +1134,9 @@ impl<'a> Session<'a> {
         ))
     }
 
-    /// The distance between the eyes and the headset's vertical field of view (radians), when
-    /// the runtime says.
-    unsafe fn locate_eyes(&self, time: xr::Time) -> Option<(f32, f32)> {
+    /// The distance between the eyes, the headset's vertical field of view (radians) and how far
+    /// to a side either eye sees (a tangent), when the runtime says.
+    unsafe fn locate_eyes(&self, time: xr::Time) -> Option<(f32, f32, f32)> {
         let info = xr::ViewLocateInfo {
             ty: xr::StructureType::VIEW_LOCATE_INFO,
             next: std::ptr::null(),
@@ -1165,7 +1179,13 @@ impl<'a> Session<'a> {
             .iter()
             .map(|v| v.fov.angle_up - v.fov.angle_down)
             .fold(0.0f32, f32::max);
-        (ipd.is_finite() && vertical.is_finite() && vertical > 0.1).then_some((ipd, vertical))
+        let side = views
+            .iter()
+            .flat_map(|v| [-v.fov.angle_left, v.fov.angle_right])
+            .fold(0.0f32, f32::max)
+            .min(1.4)
+            .tan();
+        (ipd.is_finite() && vertical.is_finite() && vertical > 0.1).then_some((ipd, vertical, side))
     }
 
     /// Publishes the head for the mod and remembers it by its sequence number.
@@ -1174,13 +1194,14 @@ impl<'a> Session<'a> {
         cfg: &Config,
         head: Option<Pose>,
         placed: bool,
-        eyes: Option<(f32, f32)>,
+        eyes: Option<(f32, f32, f32)>,
+        at: xr::Time,
     ) {
         let wanted = if cfg.fov_v_deg > 0.0 {
             cfg.fov_v_deg
         } else {
             match eyes {
-                Some((_, vertical)) => vertical.to_degrees() * cfg.fov_margin,
+                Some((_, vertical, _)) => vertical.to_degrees() * cfg.fov_margin,
                 None => 0.0,
             }
         };
@@ -1190,7 +1211,52 @@ impl<'a> Session<'a> {
             // What the mod will set: it clamps the same way.
             self.game_fov_deg = wanted.clamp(GAME_FOV_MIN, GAME_FOV_MAX);
             let half_v = self.game_fov_deg.to_radians() * 0.5;
-            let half_h = (half_v.tan() * 16.0 / 9.0).atan();
+            // (0.5.51) As wide as the eyes see (vivr 0.9.190 takes the shape from here). Only with
+            // the picture around the head and the interface out of it (it is made for the whole
+            // picture and would be squeezed): from when its panel is seen until the flat screen.
+            let around = match cfg.mode {
+                Mode::Screen => false,
+                Mode::Vr => true,
+                Mode::Auto => self.vr,
+            };
+            self.square_ok = around
+                && cfg.ui_panel
+                && (self.square_ok || crate::titleui::panel_shown())
+                && crate::cam::ready();
+            let square = eyes
+                .filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
+                .and_then(|(_, _, side)| {
+                    math::square_aspect(side, half_v.tan(), cfg.square_margin, 16.0 / 9.0)
+                });
+            if (square.unwrap_or(0.0) - self.square).abs() > 0.02 {
+                self.square = square.unwrap_or(0.0);
+                log!(
+                    "headset: the game is asked for a view of shape {:.3} (the eyes see up to {:.3} to a side and {:.3} up, as tangents)",
+                    square.unwrap_or(16.0 / 9.0),
+                    eyes.map_or(0.0, |e| e.2),
+                    half_v.tan()
+                );
+            }
+            // (0.5.52) Wider while the head turns: the picture must still cover the eyes when it
+            // gets to them. (Not in the log above: it would be a line at each turn.)
+            let shape = match (square, eyes) {
+                (Some(usual), Some((_, _, side))) => {
+                    let tv = half_v.tan();
+                    let shape = self.turn_wide.step(
+                        head,
+                        at.as_nanos(),
+                        side,
+                        usual * tv,
+                        cfg.square_turn_ms,
+                    ) / tv;
+                    math::asked_shape(shape)
+                }
+                _ => {
+                    self.turn_wide.reset();
+                    16.0 / 9.0
+                }
+            };
+            let half_h = (half_v.tan() * shape).atan();
             fov = [-half_h, half_h, half_v, -half_v];
             flags |= shm::FLAG_FOV;
         }
@@ -1415,6 +1481,11 @@ impl<'a> Session<'a> {
             if touch.is_some() { cfg.vibration } else { 0.0 },
             Instant::now(),
         );
+        let strength = if cfg.vibration > 0.0 {
+            self.wheel.with_buzz(strength, Instant::now())
+        } else {
+            strength
+        };
         input.vibrate(
             api,
             self.handle,
@@ -1446,6 +1517,27 @@ impl<'a> Session<'a> {
                     hand.grip = 0.0;
                 }
             }
+        }
+        // (0.5.41) Steering by hand. (0.5.63) Before the hands go to the mod: a left grip that is the
+        // wheel's (wheel.rs) is not a hand that takes the gun.
+        let placed = |h: &shm::Hand| (h.flags & shm::HAND_POSITION != 0).then_some(h.pos);
+        let head = self
+            .head
+            .and_then(|h| math::flat_yaw(h.q).map(|y| (h.p, [-y.sin(), -y.cos()])));
+        let steering = {
+            let c = crate::config::get();
+            crate::wheel::Seen {
+                driving: touch.is_some() && c.wheel_hand && pad::driving(),
+                left_there: c.wheel_two_hands && pad::at_wheel(),
+                head,
+                hands: [placed(&hands[0]), placed(&hands[1])],
+                grips: [hands[0].grip, hands[1].grip],
+            }
+        };
+        let held = self.wheel.step(&steering, Instant::now());
+        pad::set_wheel(held, self.wheel.left_is_wheels());
+        if self.wheel.left_is_wheels() {
+            hands[0].grip = 0.0;
         }
         let whole = shm::HAND_POSITION | shm::HAND_ORIENTATION;
         self.wrist_hand = (hands[0].flags & whole == whole && math::is_unit(hands[0].orient))
@@ -1489,7 +1581,6 @@ impl<'a> Session<'a> {
             self.hands_published = any;
         }
         // (0.5.23) Fists: a fast swing of a closed hand is a punch (fist.rs).
-        let placed = |h: &shm::Hand| (h.flags & shm::HAND_POSITION != 0).then_some(h.pos);
         crate::fist::frame(
             self.head.filter(|_| touch.is_some()).map(|h| h.p),
             [placed(&hands[0]), placed(&hands[1])],
@@ -1498,15 +1589,6 @@ impl<'a> Session<'a> {
         self.stats.hands[0] += u32::from(hands[0].flags & shm::HAND_POSITION != 0);
         self.stats.hands[1] += u32::from(hands[1].flags & shm::HAND_POSITION != 0);
         self.hand_turn(touch.is_some().then_some(hands[0]));
-        // (0.5.41) Steering by hand.
-        let head = self
-            .head
-            .and_then(|h| math::flat_yaw(h.q).map(|y| (h.p, [-y.sin(), -y.cos()])));
-        let driving = touch.is_some() && crate::config::get().wheel_hand && pad::driving();
-        pad::set_wheel(
-            self.wheel
-                .step(driving, head, placed(&hands[1]), hands[1].grip),
-        );
     }
 
     /// The left hand's heading from the head's, for the pad (`move_dir = hand`). A hand that
@@ -1820,11 +1902,12 @@ impl<'a> Session<'a> {
             self.game_fov_deg.max(GAME_FOV_MIN)
         };
         // The picture as the game drew it (not as `image_scale` shows it).
-        let (th, _) =
-            math::fov_tangents(fov_deg, frame.width, frame.height, cfg.fov_horizontal, 1.0);
+        let (th, _) = math::fov_tangents(fov_deg, frame.aspect, cfg.fov_horizontal, 1.0);
         Stereo {
             k: math::stereo_shift(self.ipd * cfg.stereo_strength, cfg.stereo_near, th),
-            max_shift: cfg.stereo_max,
+            // (A part of a 16:9 picture's width: the same angle in a narrower view.)
+            max_shift: cfg.stereo_max * frame.width as f32
+                / (frame.height.max(1) as f32 * frame.aspect),
             steps: cfg.stereo_steps,
             inverted: true,
             show_depth: cfg.stereo_show_depth,
@@ -1836,7 +1919,10 @@ impl<'a> Session<'a> {
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
-            afw_baseline: if cfg.puredark && cfg.stereo_alternate && cfg.stereo_alternate_pure {
+            afw_baseline: if (cfg.puredark || cfg.own_other_eye)
+                && cfg.stereo_alternate
+                && cfg.stereo_alternate_pure
+            {
                 if cfg.puredark_baseline > 0.0 {
                     cfg.puredark_baseline
                 } else {
@@ -2122,6 +2208,8 @@ impl<'a> Session<'a> {
                         if let Some(o) = shared.other.clone().filter(|o| {
                             o.slot != frame.slot
                                 && (o.fov_deg - frame.fov_deg).abs() < cuts::FOV_JUMP_DEG
+                                // (0.5.51) Both eyes are shown with one shape.
+                                && (o.aspect - frame.aspect).abs() < 0.001
                         }) {
                             shared.busy_until[o.slot] = value;
                             other = Some(o);
@@ -2135,8 +2223,12 @@ impl<'a> Session<'a> {
         let look = UiLook {
             alpha: cfg.ui_alpha,
             brightness: cfg.ui_brightness,
-            // (0.5.31) Not in the game's menu or map: the place chosen on the map is there.
-            hide_center: if cfg.ui_hide_reticle && !shm::game_paused() {
+            // (0.5.31) Not in the game's menu or map: the place chosen on the map is there. Nor with
+            // the weapon wheel open (0.5.49): what is chosen is written in its middle.
+            hide_center: if cfg.ui_hide_reticle
+                && !shm::game_paused()
+                && !crate::pad::weapon_wheel()
+            {
                 cfg.ui_reticle_size
             } else {
                 0.0
@@ -2201,6 +2293,9 @@ impl<'a> Session<'a> {
             chain.released = ui_drawn;
             if ui_drawn {
                 self.ui_drawn_at = Some(Instant::now());
+                if let Some(ui) = taken.as_ref().and_then(|(f, _, _)| f.ui.as_ref()) {
+                    self.ui_shape = ui.shape;
+                }
                 self.stats.ui_pictures += 1;
             }
         }
@@ -2253,6 +2348,7 @@ impl<'a> Session<'a> {
             fov_deg: frame.fov_deg,
             width: frame.width,
             height: frame.height,
+            aspect: frame.aspect,
             stereo,
             eye_poses,
             pose_seq: frame.pose_seq,
@@ -2349,10 +2445,10 @@ impl<'a> Session<'a> {
             let _ = held;
         }
         let eyes = self.locate_eyes(time);
-        if let Some((ipd, _)) = eyes {
+        if let Some((ipd, _, _)) = eyes {
             self.ipd = ipd;
         }
-        self.publish(&cfg, head, placed, eyes);
+        self.publish(&cfg, head, placed, eyes, ahead);
         // (0.5.18) `aim_eye`: while aiming the parallax goes to the other eye over 120 ms (idea from
         // larp-vr's aiming eye, GPL-3.0, github.com/egaliTechnology/larp-vr, vrstereo.hlsl).
         {
@@ -2431,13 +2527,8 @@ impl<'a> Session<'a> {
             } else {
                 self.game_fov_deg.max(GAME_FOV_MIN)
             };
-            let (th, tv) = math::fov_tangents(
-                fov_deg,
-                shown.width,
-                shown.height,
-                cfg.fov_horizontal,
-                cfg.image_scale,
-            );
+            let (th, tv) =
+                math::fov_tangents(fov_deg, shown.aspect, cfg.fov_horizontal, cfg.image_scale);
             xr::Fovf {
                 angle_left: -th.atan(),
                 angle_right: th.atan(),
@@ -2601,8 +2692,10 @@ impl<'a> Session<'a> {
                         eye_visibility: xr::EyeVisibility::BOTH,
                         sub_image,
                         pose: to_xr(pose),
+                        // (0.5.51) The last pictures of the headset's own view, while the game
+                        // goes to the flat screen: as narrow as they were drawn.
                         size: xr::Extent2Df {
-                            width: cfg.screen_width,
+                            width: cfg.screen_width * aspect * shown.aspect,
                             height: cfg.screen_width * aspect,
                         },
                     };
@@ -2680,7 +2773,7 @@ impl<'a> Session<'a> {
                     self.ui_follow
                         .step(math::look_of(head.q), cfg.ui_follow_deg.to_radians(), dt);
                 let pose = math::panel_pose(head.p, dir, cfg.ui_distance, cfg.ui_height);
-                let aspect = chain.height as f32 / chain.width.max(1) as f32;
+                let aspect = self.ui_shape;
                 panel = xr::CompositionLayerQuad {
                     ty: xr::StructureType::COMPOSITION_LAYER_QUAD,
                     next: std::ptr::null(),
@@ -2704,7 +2797,10 @@ impl<'a> Session<'a> {
                 self.wrist_shown = face.is_some();
                 if let Some(face) = face {
                     let part = |part: [f32; 4], wide: f32, up: f32| {
-                        let (at, size) = math::part_of(chain.width, chain.height, part);
+                        let (at, size) =
+                            math::part_of(chain.width, chain.height, math::part_in(part, aspect));
+                        // Its pixels are as wide as they are high only in a picture of its shape.
+                        let tall = aspect * chain.width as f32 / chain.height.max(1) as f32;
                         let o = math::rotate(face.q, [0.0, up, 0.0]);
                         xr::CompositionLayerQuad {
                             sub_image: xr::SwapchainSubImage {
@@ -2724,7 +2820,7 @@ impl<'a> Session<'a> {
                             }),
                             size: xr::Extent2Df {
                                 width: wide,
-                                height: wide * size[1] as f32 / size[0] as f32,
+                                height: wide * tall * size[1] as f32 / size[0] as f32,
                             },
                             ..panel
                         }
@@ -2869,9 +2965,30 @@ impl<'a> Session<'a> {
                     );
                 }
             }
-            if cfg.puredark {
+            if cfg.dlss_per_eye {
+                use crate::eyedlss::{JOINED, NO_CAMERA, RESTARTED, SHARED, TWIN};
+                let take = |n: &AtomicU64| n.swap(0, Ordering::Relaxed);
                 log!(
-                    "stats: puredark: {:.1} pictures/s with the other eye made from the same frame; plugin so far: {} made, {} reused, {} not made",
+                    "stats: dlss_per_eye: {:.1} pictures/s to the right eye's DLSS, {:.1}/s with the motion joined, {} begun anew, {} without a camera, {:.1}/s offsets shared",
+                    take(&TWIN) as f32 / secs,
+                    take(&JOINED) as f32 / secs,
+                    take(&RESTARTED),
+                    take(&NO_CAMERA),
+                    take(&SHARED) as f32 / secs
+                );
+            }
+            if self.square != 0.0 {
+                log!(
+                    "stats: view shape: {:.3}, wider in a turn of the head {} times so far; last picture {:.3}",
+                    self.square,
+                    self.turn_wide.times,
+                    self.shown.as_ref().map_or(0.0, |s| s.aspect)
+                );
+            }
+            if cfg.puredark || cfg.own_other_eye {
+                log!(
+                    "stats: {}: {:.1} pictures/s with the other eye made from the same frame; so far: {} made, {} reused, {} not made",
+                    self.renderer.maker(),
                     s.puredark as f32 / secs,
                     crate::afw::MADE.load(Ordering::Relaxed),
                     crate::afw::REUSED.load(Ordering::Relaxed),
