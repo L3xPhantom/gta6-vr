@@ -120,6 +120,7 @@ mod throw;
 mod twohand;
 mod viewport;
 mod vrmenu;
+mod wall;
 mod watch;
 mod wheel;
 
@@ -2531,6 +2532,15 @@ struct Frame {
     ride: ride::Ride,
     ride_veh: usize,
     car_follow_eye: Option<Vec3>,
+    /// Ducking in the seat (car.rs), and how far that takes the picture from the eye point (the
+    /// ped's axes, m).
+    duck: car::Duck,
+    duck_off: Vec3,
+    /// The eyes held before a wall (wall.rs): the picture's move, the same in the ped's axes for
+    /// the hands, and when it was last done (us).
+    wall: wall::Hold,
+    wall_ped: Vec3,
+    wall_us: u64,
     car_following: bool,
     car_note: Option<String>,
     /// 0.9.192: the seat's eye point as it was when the game's menu took the screen, and the
@@ -2793,6 +2803,11 @@ impl Frame {
             ride: ride::Ride::Other,
             ride_veh: 0,
             car_follow_eye: None,
+            duck: car::Duck::NEW,
+            duck_off: Vec3::new(0.0, 0.0, 0.0),
+            wall: wall::Hold::NEW,
+            wall_ped: Vec3::new(0.0, 0.0, 0.0),
+            wall_us: 0,
             car_following: false,
             car_note: None,
             seat_eye: None,
@@ -3973,7 +3988,7 @@ impl Frame {
                 };
                 // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
                 let axes = unsafe { viper_rt::engine::basis(t.ped) };
-                car::on_seat(b, axes, lean + v)
+                car::on_seat(b, axes, lean + v) + self.duck_off
             });
         self.left_up = at.map(|v| v.z);
         self.left_grips(at);
@@ -4111,7 +4126,7 @@ impl Frame {
             let cfg = self.config;
             // Where the picture is: the eye point, the headset's movement and the camera on the
             // eyes (eyes.rs), so the hands stay where the controllers are in the view.
-            let eyes = eyes + self.lean_ped + self.eye_shift;
+            let eyes = eyes + self.lean_ped + self.eye_shift + self.wall_ped;
             let arm_scale = self.scales().1;
             // SAFETY: as above.
             let axes = unsafe { viper_rt::engine::basis(t.ped) };
@@ -4119,7 +4134,7 @@ impl Frame {
             // to the window left the hand with the gun behind.
             let eyes = match self.veh_frame {
                 Some(b) if !t.on_foot && cfg.head_position && self.verify.ok() => {
-                    eyes + car::on_seat(b, axes, self.car_lean)
+                    eyes + car::on_seat(b, axes, self.car_lean) + self.duck_off
                 }
                 _ => eyes,
             };
@@ -4437,6 +4452,7 @@ impl Frame {
         }
         self.car_following = following;
         self.car_follow_eye = None;
+        self.duck_off = Vec3::new(0.0, 0.0, 0.0);
         // Back from the game's menu in the same seat: the eye point it had.
         if let Some((veh, eye)) = self.seat_eye.take() {
             if lead_on
@@ -4472,6 +4488,18 @@ impl Frame {
                     self.eye.chase(now_us);
                 }
             }
+            // Ducking in the seat: the eye point waits and the picture goes with the head. (On a
+            // motorbike the eye point goes after the head as it is, below.)
+            let ducks = !t.on_foot && !following && cfg.veh_follow && self.ride != ride::Ride::Bike;
+            if let Some(a) = self.eye.anchor.filter(|_| ducks) {
+                if let Some(p) = self.duck.step(head, a, edt, now_us) {
+                    let e = lead::eye_point(p, eye_forward, eye_up);
+                    self.car_follow_eye = Some(e);
+                    self.duck_off = e - lead::eye_point(a, eye_forward, eye_up);
+                }
+            } else {
+                self.duck.forget();
+            }
             let anchor = if following && self.eye.anchor.is_some() {
                 self.eye.anchor
             } else {
@@ -4483,6 +4511,8 @@ impl Frame {
                 let head = head.filter(|_| told);
                 if t.on_foot {
                     self.eye.follow(head, edt, now_us)
+                } else if ducks && self.duck.holds(now_us) {
+                    self.eye.anchor
                 } else {
                     self.eye.step(head, edt, now_us)
                 }
@@ -4526,6 +4556,7 @@ impl Frame {
             Some(anchor.map_or(t.base, |a| lead::eye_point(a, eye_forward, eye_up)))
         } else {
             self.eye.forget();
+            self.duck.forget();
             self.eye_head = None;
             None
         };
@@ -4861,8 +4892,9 @@ impl Frame {
     fn car_line(&mut self) -> String {
         let l = self.car_lean;
         alloc::format!(
-            "{}; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
+            "{}; ducked {} times; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
             self.car.describe(),
+            self.duck.times,
             if self.veh_frame.is_some() {
                 "on"
             } else {
@@ -4968,6 +5000,7 @@ impl Frame {
                 }
             }
         }
+        self.wall_ped = Vec3::new(0.0, 0.0, 0.0);
         let Some(t) = self
             .target
             .filter(|t| cfg.camera_lead && viper_rt::engine::local_ped() == t.ped)
@@ -5221,14 +5254,51 @@ impl Frame {
         }
         if cfg.head_position && self.verify.ok() {
             let fol = self.follow_world(t);
-            viewport::set_offset(Some([eyes.x + fol.x, eyes.y + fol.y, eyes.z + fol.z]));
+            let out = eyes + fol;
+            let out = out + self.wall_step(now_us, t, out);
+            viewport::set_offset(Some([out.x, out.y, out.z]));
             let [r, f, u] = basis(heading);
+            let w = self.wall.now();
+            self.wall_ped = Vec3::new(w.dot(r), w.dot(f), w.dot(u));
             self.lean_ped = Vec3::new(self.lean.dot(r), self.lean.dot(f), self.lean.dot(u));
         } else {
             viewport::set_offset(None);
             self.lean_ped = Vec3::new(0.0, 0.0, 0.0);
             self.eye_shift = Vec3::new(0.0, 0.0, 0.0);
         }
+    }
+
+    /// The eyes `off` (world axes, m) from where the camera is attached: how far a wall moves them
+    /// (wall.rs), and where they are for the script's next look.
+    fn wall_step(&mut self, now_us: u64, t: Target, off: Vec3) -> Vec3 {
+        let dt = now_us.saturating_sub(core::mem::replace(&mut self.wall_us, now_us));
+        let eye = self
+            .applied_off
+            .filter(|_| {
+                wall::on()
+                    && !self.car_following
+                    && !ride::chute(now_us)
+                    && !pedask::LADDER.yes(now_us)
+            })
+            .map(|a| {
+                // SAFETY: `t.ped` is the live local player ped (checked by the caller).
+                let (at, b) = unsafe {
+                    (
+                        viper_rt::engine::position(t.ped),
+                        viper_rt::engine::basis(t.ped),
+                    )
+                };
+                at + car::in_frame(b, a) + off
+            });
+        wall::set_eye(eye, now_us);
+        if dt > 500_000 {
+            // A long pause (a menu): nothing to ease from.
+            self.wall.forget();
+        }
+        let goal = eye.map_or(Vec3::new(0.0, 0.0, 0.0), |e| {
+            wall::push(&wall::walls(now_us), e)
+        });
+        self.wall.step(goal, (dt as f32 / 1e6).min(0.1))
     }
 
     /// The camera on the eyes (eyes.rs), on foot: the shift from where the camera is attached
@@ -5434,7 +5504,7 @@ impl Frame {
         let (sh, sa) = self.scales();
         let (c_eyes, c_arm) = lead::character(self.applied_off.map_or(0.0, |o| o.z));
         alloc::format!(
-            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {}",
+            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {} | {}",
             self.eye.anchor.map_or(String::from("-"), |a| alloc::format!("({:.2}, {:.2}, {:.2})", a.x, a.y, a.z)),
             self.eye.relevels,
             self.body().map_or(String::from("not measured"), |c| alloc::format!("{:.2} m, arm {:.2}", c.height, c.arm)),
@@ -5457,7 +5527,8 @@ impl Frame {
             self.eye_shift.z,
             self.eye_follow.snaps,
             screen::kept(),
-            self.follow_room.line()
+            self.follow_room.line(),
+            self.wall.line()
         )
     }
 
@@ -5940,6 +6011,19 @@ fn look_around(g: &Game<'_>, at: Vec3, now_us: u64) -> Option<follow::Around> {
     })
 }
 
+/// The walls between the character (its middle at `at`) and its eyes (wall.rs). People are not
+/// walls: they walk about, and the picture would go with them.
+fn look_ahead(g: &Game<'_>, at: Vec3, eye: Vec3) -> [Option<wall::Wall>; 2] {
+    let me = g.player().ok().map(|p| p.entity());
+    let hits = viper::query::Hits::MAP | viper::query::Hits::VEHICLES | viper::query::Hits::OBJECTS;
+    wall::look(at, eye, |a, b| {
+        g.raycast(a, b, hits, me.as_ref())
+            .ok()
+            .flatten()
+            .map(|h| (h.position, h.normal))
+    })
+}
+
 /// Whether the body can go round the eyes from `at` (its middle) facing `heading`: nothing solid
 /// within its reach on any of eight sides of the eye point.
 fn room_to_turn(g: &Game<'_>, at: Vec3, heading: f32) -> bool {
@@ -6345,6 +6429,7 @@ fn register(m: &mut Mod) {
     fingers::set_gun_poses(bool_setting(m, "gun_fingers", true));
     wheel::set_on(bool_setting(m, "wheel_3d", true));
     lookback::set_on(bool_setting(m, "look_back", true));
+    wall::set_on(bool_setting(m, "eye_walls", true));
     stock::set_level(f32_setting(
         m,
         "virtual_stock",
@@ -8388,6 +8473,14 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             .ok()
             .filter(|_| may_follow)
             .and_then(|at| look_around(g, at, now_us)),
+    );
+    // What is solid before the eyes (wall.rs).
+    let now_us = viper_rt::sys::now_us();
+    let eye = wall::eye(now_us).filter(|_| wall::on() && !in_vehicle && !lost_screen && !fallen);
+    wall::set_walls(
+        eye.zip(me.position().ok())
+            .map_or([None; 2], |(eye, at)| look_ahead(g, at, eye)),
+        now_us,
     );
     let may_turn = cfg.turn_body && !in_vehicle && !lost_screen && !fallen && !g.is_aiming();
     let by_frame = cfg.turn_smooth && cfg.every_call;

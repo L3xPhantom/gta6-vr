@@ -41,6 +41,8 @@ turn_speed = 200
 turn_smooth = true
 # The character stays under you as you move in the room.
 room_follow = true
+# The view stays on your side of a wall, however far ahead the character or you lean.
+eye_walls = true
 keep_screen = true
 
 # Sidestep without a weapon: on foot with VR on, the stick to a side or back walks sideways or
