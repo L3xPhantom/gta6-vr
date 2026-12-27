@@ -375,6 +375,28 @@ pub fn settings_line() -> String {
     )
 }
 
+/// The holsters with a weapon in them (bit per [`Place`]), looked at every [`FILLED_US`]; all of
+/// them until the first look.
+static FILLED: AtomicU32 = AtomicU32::new(u32::MAX);
+const FILLED_US: u64 = 2_000_000;
+/// The left grip (0 to 1, as bits).
+static LEFT_GRIP: AtomicU32 = AtomicU32::new(0);
+
+pub fn left_grip() -> f32 {
+    f32::from_bits(LEFT_GRIP.load(Ordering::Relaxed))
+}
+
+fn holds_one(filled: u32, p: Place) -> bool {
+    filled >> p as u32 & 1 != 0
+}
+
+fn mask(slots: [u32; 5]) -> u32 {
+    slots
+        .iter()
+        .enumerate()
+        .fold(0, |m, (i, h)| m | u32::from(*h != 0) << i)
+}
+
 /// Where the left hand is for a magazine (twohand.rs): at the waist, or in a holster that is not
 /// the left hip's.
 static AT_WAIST: AtomicBool = AtomicBool::new(false);
@@ -420,9 +442,17 @@ pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<
         .and_then(|r| place_of(r, 0, None, size))
         .is_some_and(|p| p != Place::LeftHip);
     ELSEWHERE.store(elsewhere, Ordering::Relaxed);
-    let Some((inside, grab)) = GESTURE.with(|g| g.step(now_us, rel, grip, size)) else {
+    LEFT_GRIP.store(grip[0].unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+    let Some((mut inside, grab)) = GESTURE.with(|g| g.step(now_us, rel, grip, size)) else {
         return;
     };
+    // (0.9.195) An empty holster is nothing to the left hand: its grip there is the weapon wheel's
+    // (at the chest, mostly empty, it did nothing or put the other hand's gun away).
+    let filled = FILLED.load(Ordering::Relaxed);
+    inside[0] &= rel[0]
+        .and_then(|r| place_of(r, 0, None, size * LEAVE))
+        .is_none_or(|p| holds_one(filled, p));
+    let grab = grab.filter(|g| g.hand == 1 || holds_one(filled, g.place));
     let flags =
         if inside[0] { GAME_HOLSTER_L } else { 0 } | if inside[1] { GAME_HOLSTER_R } else { 0 };
     FLAGS.store(u64::from(flags) | (now_us / 1000) << 32, Ordering::Relaxed);
@@ -448,6 +478,11 @@ pub fn inside(now_us: u64, k: usize) -> bool {
             GAME_HOLSTER_R
         }
         != 0
+}
+
+/// The hands were seen on foot just now.
+fn flags_fresh(now_us: u64) -> bool {
+    (now_us / 1000).saturating_sub(FLAGS.load(Ordering::Relaxed) >> 32) <= STALE_US / 1000
 }
 
 /// The VRG1 flags for the host now (none once the hands have not been seen for a while).
@@ -682,6 +717,8 @@ fn take_grab(now_us: u64) -> Option<Grab> {
 /// What the home thread remembers.
 struct Home {
     slots: [u32; 5],
+    /// When `FILLED` is looked at next (us).
+    filled_at: u64,
     /// An instant draw still to be checked: the weapon (0 = empty hands), when it was asked.
     check: Option<(u32, u64, u32)>,
     /// Weapon hash -> class and name, from the game's list (rebuilt when a weapon is missing
@@ -715,6 +752,7 @@ struct Home {
 
 static HOME: Cell<Home> = Cell::new(Home {
     slots: [0; 5],
+    filled_at: 0,
     check: None,
     classes: Vec::new(),
     classes_at: 0,
@@ -1192,13 +1230,24 @@ mod game {
                     return Some(alloc::format!("vr holster: the swap's put-away did not end in 3 s (hands hold {}); draw dropped", name_of(h, held)));
                 }
             }
-            let grab = take_grab(now_us)?;
+            let grab = take_grab(now_us);
             if ped == 0 {
                 return None;
             }
+            let Some(grab) = grab else {
+                if now_us >= h.filled_at && flags_fresh(now_us) {
+                    h.filled_at = now_us + FILLED_US;
+                    // SAFETY: the local player's ped, on the home thread.
+                    let carried = unsafe { carried(h, ped, now_us, g) };
+                    h.slots = assign(&carried, h.slots);
+                    FILLED.store(mask(h.slots), Ordering::Relaxed);
+                }
+                return None;
+            };
             // SAFETY: the local player's ped, on the home thread.
             let carried = unsafe { carried(h, ped, now_us, g) };
             h.slots = assign(&carried, h.slots);
+            FILLED.store(mask(h.slots), Ordering::Relaxed);
             let in_hand = me.weapon_in_hand().ok().flatten().map_or(0, |w| w.hash());
             let act = decide(grab.place, in_hand, h.slots);
             let hand = if grab.hand == 0 { "left" } else { "right" };
@@ -1280,6 +1329,9 @@ pub fn start(g: &viper::Game<'_>) {
     }
     let _ = g.every(1, |g| {
         if let Some(line) = run(g, viper_rt::sys::now_us()) {
+            viper::log!("{line}");
+        }
+        if let Some(line) = crate::wheel::not_open(viper_rt::sys::now_us()) {
             viper::log!("{line}");
         }
         Ok(viper::Flow::Continue)

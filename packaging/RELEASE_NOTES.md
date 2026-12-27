@@ -1,5 +1,5 @@
 **Experimental VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
-Mod 0.9.194 · host 0.5.78 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
+Mod 0.9.196 · host 0.5.82 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
 
 ### Install
 
@@ -7,7 +7,7 @@ Mod 0.9.194 · host 0.5.78 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.194.zip` below.
+1. Download `gta6-vr-v0.9.196.zip` below.
 2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
 3. Frame generation **off**, HDR **off**.
 4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
@@ -19,14 +19,24 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 > **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New since 0.9.187
+### New since 0.9.194
+
+- **The weapon wheel opens with your left hand in front of your chest too.** The grip used to bring out food there. Now food only comes out when the closed hand goes straight up to your mouth, and an empty holster no longer takes the grip.
+- **The game's markers** (right stick pressed in and held down): a ring shows what you aim at. Look at a marker to read about it and pull the right trigger to set it as your destination, without firing. The menu button shows it on the map.
+- **The experimental second eye** (`own_other_eye`, still off by default): the back edge of the slide is clean while you aim still. When a fast hand stops, a piece of the gun can show twice in one eye for a moment.
+
+**Upgrading from 0.9.194:** replace the `.dll` files. Your settings are kept.
+
+**Not tested yet:** these changes on a real Quest 3 (only with the simulated headset), and setting a destination from inside a car.
+
+### New in 0.9.194
 
 **Picture**
 
 - **Sharper**: the game now draws only the part of the picture your eyes see, with the same number of pixels (`square_view`), and the eye pictures keep their full size. The launcher now recommends DLSS Balanced.
 - **Two profiles in the launcher**: "Most detail", or "Smooth (more fps)", which draws VR at 2880x1920.
 - **DLSS 5 is turned off for the VR session** if you have it on in VODKA, and put back afterwards.
-- **Experimental, off by default**, only with alternate eyes: `own_other_eye = true` in `vivr_host.toml` makes the second eye's picture with our own code instead of PureDark's add-on. Moving hands and passing cars come out more whole, but the back edge of the slide often looks frayed while you aim still.
+- **Experimental, off by default**, only with alternate eyes: `own_other_eye = true` in `vivr_host.toml` makes the second eye's picture with our own code instead of PureDark's add-on. Moving hands and passing cars come out more whole. The back edge of the slide often looked frayed while you aimed still; see above.
 
 **Driving**
 
@@ -56,7 +66,6 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 ### Known problems
 
-- **Sometimes the weapon wheel does not open.** We are looking into it.
 - With both hands on the wheel, a hand is sometimes drawn in the lap or off the rim. The car still turns properly.
 - In a lorry, the shirt can cross the view for a moment a few seconds after you sit down.
 - Tall ladders, revolvers, flash grenades and shooting with the parachute open are untested.

@@ -45,7 +45,8 @@ En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y despué
 - El giro puede ser suave o a saltos: menú VR > **Controllers** > **Turn**.
 - **B** es el tiempo bala. Ningún botón te agacha: agáchate de verdad.
 - **Cruceta:** se inclina el mismo stick derecho que aprietas. Con el izquierdo sigues andando.
-- **Rueda de armas:** mantén cerrado el agarre izquierdo y señala lo que quieras con el stick derecho. Hay dos sitios donde el agarre hace otra cosa: en el cinturón coge un cargador y en el lado izquierdo del pecho, comida. El agarre derecho cambia entre armas y artículos. Al abrir la mano izquierda te lo quedas. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga **Weapon wheel in 3D** en menú VR > **Controllers**.
+- **Marcadores:** con el stick derecho apretado, un toque hacia abajo enseña el radar. Mantenido hacia abajo salen los marcadores del juego sobre el mundo: mira uno para ver sus datos, fija el destino con el gatillo derecho o ábrelo en el mapa con el botón de menú.
+- **Rueda de armas:** mantén cerrado el agarre izquierdo y señala lo que quieras con el stick derecho. En el cinturón el agarre coge un cargador, y en el lado izquierdo del pecho saca comida si subes la mano hacia la boca nada más cerrarlo. El agarre derecho cambia entre armas y artículos. Al abrir la mano izquierda te lo quedas. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga **Weapon wheel in 3D** en menú VR > **Controllers**.
 - **Agarrar a alguien:** sin arma y con la persona delante. Suelta los dos botones para dejarla ir.
 
 ## Armas
@@ -122,7 +123,7 @@ Con el paracaídas abierto, la vista gira contigo. Se cambia en menú VR > **Gam
 
 - **Teléfono:** aprieta el stick derecho e inclínalo hacia arriba. Después te mueves con el stick derecho, **A** elige y **B** vuelve atrás.
 - **Comer, beber y bucear:** agarre derecho, solo cuando el juego lo permite.
-- **Comida del pecho:** se enciende y se apaga en menú VR > **Game** > **Food from chest**. Lleva la mano izquierda al lado izquierdo del pecho y, cuando vibre, cierra el agarre. Acércate la comida a la boca y recuperas vida. Si la sueltas antes, vuelve a la bolsa.
+- **Comida del pecho:** se enciende y se apaga en menú VR > **Game** > **Food from chest**. Cierra el agarre izquierdo en el lado izquierdo del pecho y sube la mano a la boca sin parar: la comida sale en la mano, el mando vibra y al llegar a la boca recuperas vida. Si dejas la mano quieta con el agarre cerrado, se abre la rueda de armas. Si la sueltas antes, vuelve a la bolsa.
 - **Radar en la muñeca:** se enciende y se apaga en menú VR > **HUD** > **Radar on wrist**. Mira el dorso de tu muñeca izquierda, como un reloj, y verás el radar y la munición.
 
 ## Tu cuerpo en la habitación

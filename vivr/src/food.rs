@@ -1,6 +1,7 @@
 //! Food and kits from the body (`body_food`): the left hand goes to the pocket on the left of the
-//! chest (the controller buzzes if the player carries something for it), the grip takes out what
-//! suits, and held to the mouth it is eaten: one less in the bag and some health back. Let go of
+//! chest, the grip closes and the hand goes on up with it closed: that takes out what suits (the
+//! controller buzzes). A grip held there with the hand still is the weapon wheel's (0.9.195: hands
+//! rest in front of the chest, and it brought food instead of the wheel). Held to the mouth it is eaten: one less in the bag and some health back. Let go of
 //! before, it goes back to the bag. No known command makes the game use an item by itself, so the
 //! health each gives is this mod's.
 //!
@@ -191,6 +192,10 @@ const EAT_US: u64 = 350_000;
 /// What does not load in this long after it is wanted is not shown (us).
 const LOAD_US: u64 = 6_000_000;
 const LOOK_US: u64 = 2_000_000;
+/// The hand closed in the pocket takes something out once it is this much nearer to the mouth (m)
+/// within this long (us); else that grip is the weapon wheel's.
+const PULL_M: f32 = 0.06;
+const PULL_US: u64 = 350_000;
 const STALE_US: u64 = 400_000;
 const CLOSED: f32 = 0.6;
 const OPEN: f32 = 0.35;
@@ -199,7 +204,10 @@ const OPEN: f32 = 0.35;
 static HAVE: AtomicBool = AtomicBool::new(false);
 static IN_POCKET: AtomicBool = AtomicBool::new(false);
 static WAS: AtomicBool = AtomicBool::new(false);
-/// The grip closed in the pocket and has not opened since.
+/// The grip closed in the pocket at (us, 0: no), this far from the mouth (m, as bits).
+static PRESS_US: AtomicU64 = AtomicU64::new(0);
+static PRESS_M: AtomicU32 = AtomicU32::new(0);
+/// The closed grip took something out of the pocket and has not opened since.
 static ASKED: AtomicBool = AtomicBool::new(false);
 /// Since when the hand is at the mouth (0: it is not).
 static MOUTH_AT: AtomicU64 = AtomicU64::new(0);
@@ -217,6 +225,7 @@ pub fn observe(now_us: u64, hand: Option<(Vec3, Vec3, f32)>) {
     else {
         IN_POCKET.store(false, Ordering::Relaxed);
         ASKED.store(false, Ordering::Relaxed);
+        PRESS_US.store(0, Ordering::Relaxed);
         MOUTH_AT.store(0, Ordering::Relaxed);
         // (A grip already closed when the hand comes free takes nothing.)
         WAS.store(true, Ordering::Relaxed);
@@ -231,10 +240,24 @@ pub fn observe(now_us: u64, hand: Option<(Vec3, Vec3, f32)>) {
     };
     let inside = HAVE.load(Ordering::Relaxed) && (wrist - POCKET).length() <= r;
     IN_POCKET.store(inside, Ordering::Relaxed);
+    let to_mouth = (wrist - MOUTH).length();
+    let pressed = PRESS_US.load(Ordering::Relaxed);
     if !closed {
         ASKED.store(false, Ordering::Relaxed);
+        PRESS_US.store(0, Ordering::Relaxed);
     } else if !was && inside {
-        ASKED.store(true, Ordering::Relaxed);
+        PRESS_M.store(to_mouth.to_bits(), Ordering::Relaxed);
+        PRESS_US.store(now_us.max(1), Ordering::Relaxed);
+    } else if pressed != 0 {
+        let from = f32::from_bits(PRESS_M.load(Ordering::Relaxed));
+        match pull(now_us.saturating_sub(pressed), from - to_mouth) {
+            Pull::Waits => {}
+            Pull::Takes => {
+                ASKED.store(true, Ordering::Relaxed);
+                PRESS_US.store(0, Ordering::Relaxed);
+            }
+            Pull::Wheel => PRESS_US.store(0, Ordering::Relaxed),
+        }
     }
     if closed && !was && (wrist - POCKET).length() < 0.3 {
         for (to, v) in CLOSED_AT.iter().zip([wrist.x, wrist.y, wrist.z]) {
@@ -251,17 +274,45 @@ pub fn observe(now_us: u64, hand: Option<(Vec3, Vec3, f32)>) {
     SEEN.store(now_us, Ordering::Release);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pull {
+    /// Not known yet.
+    Waits,
+    /// The hand goes to the mouth: something comes out.
+    Takes,
+    /// It stays: the weapon wheel.
+    Wheel,
+}
+
+/// What a grip closed in the pocket is, this long after it closed and this much nearer the mouth.
+fn pull(for_us: u64, nearer: f32) -> Pull {
+    if for_us > PULL_US {
+        Pull::Wheel
+    } else if nearer >= PULL_M {
+        Pull::Takes
+    } else {
+        Pull::Waits
+    }
+}
+
 /// The left hand is at the pocket or takes something out: the grip is not the game's, nor for
 /// what lies about.
 pub fn busy(now_us: u64) -> bool {
     on() && now_us.saturating_sub(SEEN.load(Ordering::Acquire)) < STALE_US
-        && (IN_POCKET.load(Ordering::Relaxed) || ASKED.load(Ordering::Relaxed))
+        && (IN_POCKET.load(Ordering::Relaxed)
+            || PRESS_US.load(Ordering::Relaxed) != 0
+            || ASKED.load(Ordering::Relaxed))
 }
 
-/// The VRG1 flags now (as in a holster).
+/// The VRG1 flags now: as in a holster with something taken out; as at the belt, where the weapon
+/// wheel waits longer, while it is not known yet what the grip is for.
 pub fn flags(now_us: u64) -> u32 {
-    if busy(now_us) {
+    if !busy(now_us) {
+        0
+    } else if ASKED.load(Ordering::Relaxed) || crate::grab::holds(0) {
         crate::holster::GAME_HOLSTER_L
+    } else if PRESS_US.load(Ordering::Relaxed) != 0 {
+        crate::twohand::GAME_AT_BELT
     } else {
         0
     }
@@ -497,6 +548,14 @@ mod tests {
         assert_eq!(after(100, 200, 10), 120);
         assert_eq!(after(195, 200, 50), 200);
         assert_eq!(after(210, 200, 50), 210);
+    }
+
+    #[test]
+    fn a_still_hand_in_the_pocket_is_the_wheels() {
+        assert_eq!(pull(100_000, 0.02), Pull::Waits);
+        assert_eq!(pull(300_000, 0.07), Pull::Takes);
+        assert_eq!(pull(500_000, 0.0), Pull::Wheel);
+        assert_eq!(pull(500_000, 0.2), Pull::Wheel);
     }
 
     #[test]

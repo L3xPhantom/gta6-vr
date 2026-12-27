@@ -119,7 +119,7 @@ wheel_3d = true
 guides = true
 # Doors moved with your hand.
 hand_doors = true
-# Food and medicine from the left of your chest to your mouth.
+# Food and medicine from the left of your chest to your mouth: close the grip and go straight up.
 body_food = true
 # Motorbikes: your body's lean moves the rider's weight. Parachute: the view turns with it.
 bike_lean = true

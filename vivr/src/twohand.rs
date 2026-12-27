@@ -1261,11 +1261,14 @@ fn fetch_place(l: &Laid) -> Vec3 {
     Vec3::new(at.x, at.y * 0.8, at.z)
 }
 
+/// VRG1 (host 0.5.48): the left grip held on is the weapon wheel, but only after 0.8 s.
+pub const GAME_AT_BELT: u32 = 1 << 28;
+
 /// The left hand holds the gun, is at it, or has a magazine: its grip is not the weapon wheel's.
 pub fn flags(now_us: u64) -> u32 {
     /// VRG1 (host 0.5.48).
     const GAME_LEFT_BUSY: u32 = 1 << 27;
-    const GAME_AT_BELT: u32 = 1 << 28;
+
     KEPT.with(|k| match now_us.saturating_sub(k.ready_us) < 200_000 {
         true if k.left_busy => GAME_LEFT_BUSY,
         true if k.belt.0 => GAME_AT_BELT,

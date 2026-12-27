@@ -288,6 +288,10 @@ pub struct Mapper {
     shift_since: Option<u64>,
     /// Something else was done while it was pressed: letting go is then no R3 press.
     chord: bool,
+    /// (0.5.82) The right trigger was pulled with down held on the direction pad: it is R3 there
+    /// ("Set destination" at the marker looked at), and no trigger until it is let go.
+    pick: bool,
+    rt_was: bool,
     /// The R3 press of a short press lasts until then.
     pulse_until: u64,
 }
@@ -369,11 +373,21 @@ impl Mapper {
         if now_ms < self.pulse_until {
             buttons |= RIGHT_THUMB;
         }
+        let pulled = unit(t.right_trigger) >= if self.rt_was { GRIP_OFF } else { GRIP_ON };
+        self.pick = pulled && (self.pick || !self.rt_was && self.dpad == DPAD_DOWN);
+        self.rt_was = pulled;
+        if self.pick && self.dpad == DPAD_DOWN {
+            buttons |= RIGHT_THUMB;
+        }
 
         Pad {
             buttons,
             lt: trigger(t.left_trigger),
-            rt: trigger(t.right_trigger),
+            rt: if self.pick {
+                0
+            } else {
+                trigger(t.right_trigger)
+            },
             lx,
             ly,
             rx,
@@ -392,6 +406,11 @@ impl Mapper {
     /// The right stick is the direction pad (or on its way back): it does not turn the view.
     pub fn stick_taken(&self) -> bool {
         self.stick_taken
+    }
+
+    /// (0.5.82) Down is held on the direction pad: the radar, or held on, the markers in the world.
+    pub fn map_held(&self) -> bool {
+        self.dpad == DPAD_DOWN
     }
 }
 
@@ -528,7 +547,11 @@ mod tests {
         // Hysteresis: still up at 0.4, gone at 0.3.
         assert_eq!(m.map(&hold(0.0, 0.4), 10, DEAD).buttons, DPAD_UP);
         assert_eq!(m.map(&hold(0.0, 0.3), 20, DEAD).buttons, 0);
+        assert!(!m.map_held());
+        assert_eq!(m.map(&hold(0.0, -1.0), 25, DEAD).buttons, DPAD_DOWN);
+        assert!(m.map_held());
         assert_eq!(m.map(&hold(-1.0, 0.0), 30, DEAD).buttons, DPAD_LEFT);
+        assert!(!m.map_held());
         // Let go of the press with the stick still tilted: no R3, and the view waits for the middle.
         let up = |x: f32| Touch {
             right_stick: [x, 0.0],
@@ -539,6 +562,28 @@ mod tests {
         m.map(&up(-0.1), 60, DEAD);
         assert!(!m.stick_taken());
         assert_eq!(m.map(&up(-1.0), 70, DEAD).rx, -32767);
+    }
+
+    #[test]
+    fn with_the_markers_shown_the_right_trigger_sets_the_destination() {
+        let mut m = Mapper::default();
+        let t = |down: bool, trigger: f32| Touch {
+            right_click: down,
+            right_stick: [0.0, if down { -1.0 } else { 0.0 }],
+            right_trigger: trigger,
+            ..Touch::default()
+        };
+        assert_eq!(m.map(&t(true, 0.0), 0, DEAD).buttons, DPAD_DOWN);
+        let p = m.map(&t(true, 1.0), 900, DEAD);
+        assert_eq!((p.buttons, p.rt), (DPAD_DOWN | RIGHT_THUMB, 0));
+        // The stick let go first: no shot, and no R3 press either.
+        let p = m.map(&t(false, 1.0), 950, DEAD);
+        assert_eq!((p.buttons, p.rt), (0, 0));
+        assert_eq!(m.map(&t(false, 0.0), 1000, DEAD).rt, 0);
+        assert_eq!(m.map(&t(false, 1.0), 1050, DEAD).rt, 255);
+        // A trigger already pulled goes on being one.
+        let p = m.map(&t(true, 1.0), 1100, DEAD);
+        assert_eq!((p.buttons, p.rt), (DPAD_DOWN, 255));
     }
 
     #[test]

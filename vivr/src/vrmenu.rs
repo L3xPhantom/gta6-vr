@@ -292,7 +292,7 @@ static GAME: &[Item] = &[
         "How far you must look to a side, standing still, for the body to turn."),
     flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
     flag("Food from chest", "body_food", M, true,
-        "Left hand to the left of your chest: close the grip to take out food or medicine you carry, and bring it to your mouth."),
+        "Left hand to the left of your chest: close the grip and go straight up to your mouth to eat food or medicine you carry. Kept still, the grip opens the weapon wheel."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
     flag("Turn with the chute", "chute_turns", M, true,
