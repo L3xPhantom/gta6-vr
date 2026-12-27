@@ -393,6 +393,11 @@ impl Mapper {
     pub fn stick_taken(&self) -> bool {
         self.stick_taken
     }
+
+    /// (0.5.81) Down is held on the direction pad: the radar, or held on, the big map.
+    pub fn map_held(&self) -> bool {
+        self.dpad == DPAD_DOWN
+    }
 }
 
 /// (0.5.40) The game's menu is open: the grips are LB and RB (its tabs), but not one that was
@@ -528,7 +533,11 @@ mod tests {
         // Hysteresis: still up at 0.4, gone at 0.3.
         assert_eq!(m.map(&hold(0.0, 0.4), 10, DEAD).buttons, DPAD_UP);
         assert_eq!(m.map(&hold(0.0, 0.3), 20, DEAD).buttons, 0);
+        assert!(!m.map_held());
+        assert_eq!(m.map(&hold(0.0, -1.0), 25, DEAD).buttons, DPAD_DOWN);
+        assert!(m.map_held());
         assert_eq!(m.map(&hold(-1.0, 0.0), 30, DEAD).buttons, DPAD_LEFT);
+        assert!(!m.map_held());
         // Let go of the press with the stick still tilted: no R3, and the view waits for the middle.
         let up = |x: f32| Touch {
             right_stick: [x, 0.0],
