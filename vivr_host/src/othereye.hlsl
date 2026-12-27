@@ -418,6 +418,17 @@ bool past_border(int x, float z) {
     return at < 0 || at > size.x - 1.0;
 }
 
+// Can a thing this far be at this point of the made picture? The frame would show it, if nothing nearer
+// was before it there.
+bool could_be(int2 p, float z) {
+    float at = float(p.x) - shift * z;
+    if (at < 0 || at > size.x - 1.0) return true;
+    int x = int(round(at)), last = int(size.x) - 1;
+    float most = max(guide.Load(int3(x, p.y, 0)),
+                     max(guide.Load(int3(max(x - 2, 0), p.y, 0)), guide.Load(int3(min(x + 2, last), p.y, 0))));
+    return most > z * 0.85;
+}
+
 // Made into two passes, with HOLES (where nothing landed) and without it: the many points where
 // something did are not slowed down by what only the others need. (The whole of it in the pass itself,
 // not in a function they share: the Windows compiler loses a `return` out of two loops there.)
@@ -653,14 +664,15 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
                     }
-                    if (near_z > 0 && (hole || d > behind_z)) {
+                    if (near_z > 0 && (hole ? could_be(p, d) : d > behind_z)) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
                         }
                     }
                     // Its edge, softer than its depth: as this eye had it.
-                    if ((!hole || held) && old_range(q).y > max(behind_z, near_z * 0.5) && apart < 12) {
+                    if ((hole ? held : abs(hi - p.x) <= 12) && could_be(p, old_range(q).y)
+                        && old_range(q).y > max(behind_z, near_z * 0.5) && apart < 12) {
                         result[p] = show(old_at(q), float3(1, 0.7, 0.3));
                         return;
                     }
@@ -783,7 +795,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float2 m = moved(c);
             if (as_same(m, with_head(float2(c), cz))) continue;
             float2 o = pf + m;
-            if (in_old(o) && abs(old_z(o) - cz) < 0.12 * cz) {
+            if (in_old(o) && abs(old_z(o) - cz) < 0.12 * cz && could_be(p, cz)) {
                 result[p] = show(old_at(o), float3(0.4, 0.2, 0));
                 return;
             }
@@ -801,6 +813,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         result[p] = show(old_at(q), float3(0, 1, 0));
         return;
     }
+    // What is behind says how near what is seen there can be; not if it is the hand too, that moved.
+    float still_z = far_z * 1.15;
+    if (far_z > near_plane / 1.5 && any(abs(behind_way - with_head(float2(far_x, p.y), far_z)) > 3)) still_z = 0;
     // Something else was there: with the motion of something as far as it, if that moves by itself.
     float2 alike = -1;
     bool gone = false;
@@ -837,7 +852,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float there = old_z(o);
             // (Nearer than the near side: only what still stands where it stood.)
             bool mover = any(abs(moved(pick) - with_head(float2(pick), made_z(pick))) > 1.5);
-            if (abs(there - made_z(pick)) < 0.15 * there && (there <= limit || !mover)) {
+            if (abs(there - made_z(pick)) < 0.15 * there && (there <= limit || !mover) && could_be(p, there)) {
                 alike = o;
                 if (gone || mover) {
                     result[p] = show(old_at(o), float3(0, 1, 1));
@@ -855,7 +870,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             want = there;
         }
     }
-    if (as_one && !gone) {
+    if (as_one && !gone && could_be(p, old_z(q))) {
         result[p] = show(old_at(q), float3(0, 0.6, 0.6));
         return;
     }
@@ -869,7 +884,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             if (!in_old(o)) break;
             float there = old_z(o);
             if (abs(there - d) <= 0.05 * d + 1e-5) {
-                if (old_wide(o).y > (far_limit > near_plane / 1.5 && alike.x < 0 ? max(near_plane / 0.8, far_z * 1.15) : far_limit)) break;
+                float most = far_limit > near_plane / 1.5 ? max(min(near_plane / 0.8, far_limit * 0.65), still_z) : far_limit;
+                if (old_wide(o).y > most) break;
+                if (!could_be(p, old_wide(o).y)) break;
                 result[p] = show(old_at(o), float3(0, 0.3, 0));
                 return;
             }
@@ -883,7 +900,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float2 r = old_range(n);
             float2 wide = float2(4, 0) * float2(size) / float2(active);
             float most = max(r.y, max(old_z(n + wide), old_z(n - wide)));
-            if (most > near_z * 0.7 && r.y < near_z * 1.1) {
+            if (most > near_z * 0.7 && r.y < near_z * 1.1 && could_be(p, r.y)) {
                 result[p] = show(old_at(n), float3(1, 0.5, 0));
                 return;
             }
@@ -915,14 +932,14 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // better than a piece of what is beside.
     float thing = (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8;
     // (Nor any other part of the hand and of what it holds, that went farther than it is wide.)
-    if (thing > near_plane / 1.5) thing = max(near_plane / 0.8, far_z * 1.15);
-    [branch] if (seen && old_z(q) < thing) {
+    if (thing > near_plane / 1.5) thing = max(min(near_plane / 0.8, thing * 0.9), still_z);
+    [branch] if (seen && old_z(q) < thing && could_be(p, old_z(q))) {
         // (From just beside, if the near thing's soft edge was there.)
         float2 o = q;
         float2 unit = float2(size) / float2(active);
-        [loop] for (int k = 0; k < 8 && old_range(o).y >= thing; k++) {
+        [loop] for (int k = 0; k < 8 && (old_range(o).y >= thing || !could_be(p, old_range(o).y)); k++) {
             float2 by = q + float2(k & 2 ? 0 : (k & 1 ? -1 : 1), k & 2 ? (k & 1 ? -1 : 1) : 0) * unit * (k < 4 ? 2 : 4);
-            if (in_old(by) && old_range(by).y < thing) o = by;
+            if (in_old(by) && old_range(by).y < thing && could_be(p, old_range(by).y)) o = by;
         }
         result[p] = show(old_at(o), float3(0.6, 0.3, 1));
         return;
@@ -933,7 +950,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         [loop] for (int k = 0; k < 10; k++) {
             float2 o = q + float2(far_x > p.x ? ASIDE[k] : -ASIDE[k], 0);
             if (!in_old(o)) break;
-            if (old_range(o).y < thing) {
+            if (old_range(o).y < thing && could_be(p, old_range(o).y)) {
                 result[p] = show(old_at(o), float3(0.6, 0.3, 1));
                 return;
             }
