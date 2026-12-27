@@ -11,10 +11,10 @@
 //!
 //! The one call that asks for the constants' memory (in game+0x4E310F0) goes through a few
 //! instructions of ours: while the allocator is not ready the function ends there, as it does when
-//! no constants have changed, and they stay marked for the next time. Each time it does is a close
-//! that did not happen, and is counted. (0.5.64 left out the whole drawing instead, also the many
-//! that would have done no harm.) Setting `start_fixes`; like the patcher's part of it, only where
-//! our loader has its hook of the program's `LoadLibraryExW`.
+//! no constants have changed. The game keeps their values, and the next drawings bind them again.
+//! Each time it does is a close that did not happen, and is counted. (0.5.64 left out the whole
+//! drawing instead, also the many that would have done no harm.) Setting `start_fixes`; like the
+//! patcher's part of it, only where our loader has its hook of the program's `LoadLibraryExW`.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
