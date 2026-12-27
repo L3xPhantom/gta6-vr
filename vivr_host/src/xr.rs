@@ -2988,7 +2988,7 @@ impl<'a> Session<'a> {
             if cfg.puredark || cfg.own_other_eye {
                 log!(
                     "stats: {}: {:.1} pictures/s with the other eye made from the same frame; so far: {} made, {} reused, {} not made",
-                    if cfg.own_other_eye { "own_other_eye" } else { "puredark" },
+                    self.renderer.maker(),
                     s.puredark as f32 / secs,
                     crate::afw::MADE.load(Ordering::Relaxed),
                     crate::afw::REUSED.load(Ordering::Relaxed),
