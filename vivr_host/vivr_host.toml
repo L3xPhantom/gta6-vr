@@ -172,7 +172,7 @@ left_grip = false
 move_dir = "head"
 
 # --- Start of the game -------------------------------------------------------------------
-# (0.5.64) Keeps two faults from happening that close the game by itself now and then: one in its
+# (0.5.70) Keeps two faults from happening that close the game by itself now and then: one in its
 # first second, only with an output other than 3840x2160, and one about five seconds after opening.
 # false = leaves the game and the runtime alone (read at the start only).
 start_fixes = true
