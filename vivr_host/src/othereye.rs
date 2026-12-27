@@ -67,13 +67,16 @@ const WRITTEN: usize = 5;
 /// Ours: guide, way, shaped, landed, and the picture (in the order of u0 to u4).
 const OURS: usize = 5;
 /// The passes, and what goes before the shader's text for each.
-const PASSES: [(PCSTR, &str); 6] = [
+const PASSES: [(PCSTR, &str); 8] = [
     (s!("guide_cs"), ""),
     (s!("edges_cs"), ""),
     (s!("scatter_cs"), ""),
     (s!("fill_cs"), ""),
     (s!("fill_cs"), "#define HOLES\n"),
+    // After a missed frame: the hand's way, and the two last ones with it.
     (s!("hand_cs"), ""),
+    (s!("fill_cs"), "#define MISSED\n"),
+    (s!("fill_cs"), "#define HOLES\n#define MISSED\n"),
 ];
 /// Pictures made with a last picture older than the motion (a frame between was missed): how the hand
 /// moved since is looked for (`hand_cs`).
@@ -620,7 +623,8 @@ impl Gpu {
         };
         list.ResourceBarrier(&[done(2), settle()]);
         go(2);
-        if consts.flags & (HAS_OLD | MOTION_LEADS) == HAS_OLD {
+        let missed = consts.flags & (HAS_OLD | MOTION_LEADS) == HAS_OLD;
+        if missed {
             // (Reads what the third wrote, by the same view.)
             list.ResourceBarrier(&[settle()]);
             list.SetPipelineState(&self.passes[5]);
@@ -629,8 +633,8 @@ impl Gpu {
         }
         list.ResourceBarrier(&[done(3), write(4)]);
         // (Each writes the points the other leaves out.)
-        go(3);
-        go(4);
+        go(if missed { 6 } else { 3 });
+        go(if missed { 7 } else { 4 });
         list.ResourceBarrier(&[done(4)]);
         turn(READABLE, pixel);
         Ok(())

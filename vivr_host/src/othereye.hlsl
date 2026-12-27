@@ -333,11 +333,11 @@ float made_z(int2 p) {
 // How a point of the frame moved since the made eye's last picture. (The hand: `hand_cs`.)
 float2 way_at(int2 s) {
     float2 m = way.Load(int3(s, 0));
-    [branch] if ((flags & 3) == 1) {
-        float z = guide.Load(int3(s, 0));
-        uint v = landed.Load(int3(0, size.y, 0));
-        if (z > HELD) m = with_head(float2(float(s.x) + shift * z, s.y), 0) + float2(int(v >> 16) - 32768, int(v & 65535u) - 32768);
-    }
+#ifdef MISSED
+    float z = guide.Load(int3(s, 0));
+    uint v = landed.Load(int3(0, size.y, 0));
+    if (z > HELD) m = with_head(float2(float(s.x) + shift * z, s.y), 0) + float2(int(v >> 16) - 32768, int(v & 65535u) - 32768);
+#endif
     return m;
 }
 
@@ -383,9 +383,12 @@ float2 old_wide(float2 p) {
 }
 // How the hand and what it holds moved is not known here (`hand_cs`): none of what the last picture has
 // of them is used.
+#ifdef MISSED
 static bool held_gone = false;
+#endif
 bool in_old(float2 p) {
     bool there = (flags & 1) && all(p >= 0) && all(p <= float2(size) - 1);
+#ifdef MISSED
     [branch] if (there && held_gone) {
         int2 t = old_texel(p);
         float near = 0;
@@ -394,6 +397,7 @@ bool in_old(float2 p) {
         }
         there = near <= HELD;
     }
+#endif
     return there;
 }
 float3 old_at(float2 p) { return old_color.SampleLevel(edge, (p + float2(0.5 + bar, 0.5)) / float2(full, size.y), 0).rgb; }
@@ -538,6 +542,7 @@ bool past_border(int x, float z) {
 // Made into two passes, with HOLES (where nothing landed) and without it: the many points where
 // something did are not slowed down by what only the others need. (The whole of it in the pass itself,
 // not in a function they share: the Windows compiler loses a `return` out of two loops there.)
+// And each again with MISSED, for a last picture older than the motion (`hand_cs` ran).
 #ifdef HOLES
 static const bool hole = true;
 #else
@@ -575,13 +580,11 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
              && abs(made_z(int2(other_x, p.y)) - far_z) <= 0.1 * far_z + 1e-5;
     }
 
-    [branch] if ((flags & 3) == 1) {
-        uint2 tile = uint2(p) * TILES / size;
-        held_gone = landed.Load(int3(1 + tile.y * TILES.x + tile.x, size.y, 0)) != 0;
-    }
-#ifdef HOLES
+#ifdef MISSED
+    uint2 tile = uint2(p) * TILES / size;
+    held_gone = landed.Load(int3(1 + tile.y * TILES.x + tile.x, size.y, 0)) != 0;
     // (Its own side is not known then: what is at both ends of a gap in it.)
-    if (held_gone && other_x >= 0 && abs(toward - away) <= 160 && far_z > near_plane / 1.5
+    if (hole && held_gone && other_x >= 0 && abs(toward - away) <= 160 && far_z > near_plane / 1.5
         && made_z(int2(other_x, p.y)) > near_plane / 1.5) crack = true;
 #endif
 
