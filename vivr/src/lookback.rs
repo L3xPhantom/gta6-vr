@@ -28,14 +28,15 @@ const REARM: f32 = 0.30;
 /// speed to the end it was seen to go up to 45 degrees too far.
 const BODY_RATE: f32 = 12.0;
 const BODY_EASE: f32 = 6.0;
+const BODY_LEAST: f32 = 1.0;
 pub const BODY_US: u64 = 800_000;
 
-/// How fast the body turns with `left` (radians) to go; never slower than it always does.
+/// How fast the body turns with `left` (radians) to go; `always` when that is not known.
 pub fn body_rate(left: f32, always: f32) -> f32 {
     if !left.is_finite() {
         return always;
     }
-    (left.abs() * BODY_EASE).min(BODY_RATE).max(always)
+    (left.abs() * BODY_EASE).clamp(BODY_LEAST, BODY_RATE)
 }
 
 /// The player's own smooth turn while the game's camera comes round (radians/s at a full push):
@@ -205,7 +206,7 @@ mod tests {
         let always = 200f32.to_radians();
         assert_eq!(body_rate(3.1, always), BODY_RATE);
         assert_eq!(body_rate(-1.0, always), BODY_EASE);
-        assert_eq!(body_rate(0.1, always), always);
+        assert_eq!(body_rate(0.1, always), BODY_LEAST);
         assert_eq!(body_rate(f32::NAN, always), always);
         // Told two frames late, it still does not go past where the player looks.
         let (mut at, mut told) = (0.0f32, [0.0f32; 2]);
