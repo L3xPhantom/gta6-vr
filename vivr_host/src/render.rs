@@ -1330,27 +1330,16 @@ impl Renderer {
     ) -> Option<(usize, crate::afw::Warped, bool)> {
         let cfg = crate::config::get();
         if !cfg.own_other_eye && self.completed() >= self.afw_busy {
-            self.own.let_go();
+            self.own.rest();
         }
         if !(stereo.pure && stereo.afw_baseline > 0.0) {
             return None;
         }
         let e = drawn_for(frame.eye)?;
         // One list with the plugin's work on the card at a time (a short wait, else not now).
-        if self.completed() < self.afw_busy {
-            // (0.5.62) A wait before this one that gave up leaves its event to come: put out first,
-            // and what counts is the fence.
-            let _ = ResetEvent(self.event);
-            let told = self
-                .read_fence
-                .SetEventOnCompletion(self.afw_busy, self.event);
-            if told.is_err()
-                || WaitForSingleObject(self.event, 20) != WAIT_OBJECT_0
-                || self.completed() < self.afw_busy
-            {
-                crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return None;
-            }
+        if !self.wait_for(self.afw_busy, 20) {
+            crate::afw::REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return None;
         }
         let mut warped = None;
         if cfg.own_other_eye {
@@ -1363,7 +1352,10 @@ impl Renderer {
                 stereo.afw_baseline,
             );
         }
-        if warped.is_none() && cfg.puredark {
+        // (While our shaders are made, the plugin goes on if it was at work, but is not started for
+        // that second.)
+        let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
+        if warped.is_none() && cfg.puredark && !not_yet {
             warped = self.afw.record(
                 &self.device,
                 &self.queue,
@@ -1418,23 +1410,29 @@ impl Renderer {
         warped.map(|w| (e, w, own_old))
     }
 
-    /// Waits (at most `ms`) until the card has finished every draw sent. Returns whether it has.
-    pub(crate) fn wait_idle(&mut self, ms: u32) -> bool {
+    /// Waits (at most `ms`) until the card has got to `value` of our fence. Returns whether it has.
+    fn wait_for(&self, value: u64, ms: u32) -> bool {
+        if self.completed() >= value {
+            return true;
+        }
         // SAFETY: plain calls on live objects; the event is ours.
         unsafe {
-            if self.completed() < self.last_signalled {
-                if self
-                    .read_fence
-                    .SetEventOnCompletion(self.last_signalled, self.event)
-                    .is_err()
-                {
-                    return false;
-                }
-                if WaitForSingleObject(self.event, ms) != WAIT_OBJECT_0 {
-                    log!("headset: the card did not finish the last draw in {ms} ms");
-                    return false;
-                }
-            }
+            // (0.5.62) A wait before this one that gave up leaves its event to come: put out first,
+            // and what counts is the fence.
+            let _ = ResetEvent(self.event);
+            self.read_fence
+                .SetEventOnCompletion(value, self.event)
+                .is_ok()
+                && WaitForSingleObject(self.event, ms) == WAIT_OBJECT_0
+                && self.completed() >= value
+        }
+    }
+
+    /// Waits (at most `ms`) until the card has finished every draw sent. Returns whether it has.
+    pub(crate) fn wait_idle(&mut self, ms: u32) -> bool {
+        if !self.wait_for(self.last_signalled, ms) {
+            log!("headset: the card did not finish the last draw in {ms} ms");
+            return false;
         }
         self.keep.clear();
         true
@@ -1454,6 +1452,11 @@ impl Drop for Renderer {
             if let Some(t) = self.eyes.take() {
                 std::mem::forget(t);
             }
+            if let Some(t) = self.ui.take() {
+                std::mem::forget(t);
+            }
+            std::mem::forget(std::mem::take(&mut self.own));
+            std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
         // SAFETY: the event is ours and no longer waited on.
         unsafe {

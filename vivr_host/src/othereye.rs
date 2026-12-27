@@ -17,6 +17,7 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -95,6 +96,9 @@ struct Source<'a> {
 #[derive(Default)]
 pub(crate) struct OtherEye {
     gpu: Option<Gpu>,
+    /// The shaders being made on a thread of their own (they take a second, and the headset's
+    /// picture would stand still for it).
+    coming: Option<Receiver<Result<Gpu, String>>>,
     /// It cannot work in this run.
     dead: bool,
     /// What the last picture was made of: the frame's stamp, its eye and the distance.
@@ -103,10 +107,62 @@ pub(crate) struct OtherEye {
 }
 
 impl OtherEye {
-    /// Gives the card's memory back (the card has finished with it: the caller's to know).
-    pub(crate) fn let_go(&mut self) {
-        self.gpu = None;
+    /// Gives the pictures' memory back while it is not used (the card has finished with them: the
+    /// caller's to know). The shaders stay, not to be made again in the middle of a game.
+    pub(crate) fn rest(&mut self) {
+        if let Some(g) = self.gpu.as_mut() {
+            g.ours.clear();
+        }
         self.last = None;
+    }
+
+    /// Its shaders are still being made: no picture yet.
+    pub(crate) fn waits(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    /// Whether the shaders are there; asks for them the first time.
+    unsafe fn ready(&mut self, device: &ID3D12Device) -> Result<bool, String> {
+        if self.gpu.is_some() {
+            return Ok(true);
+        }
+        let Some(coming) = self.coming.as_ref() else {
+            let (send, coming) = std::sync::mpsc::channel();
+            let device = device.clone();
+            std::thread::Builder::new()
+                .name("vivr_host other eye".into())
+                .spawn(move || {
+                    crate::guarded("own_other_eye", || {
+                        let start = std::time::Instant::now();
+                        // SAFETY: plain calls on a live device, which any thread may use.
+                        let made = unsafe { Gpu::new(device) };
+                        if made.is_ok() {
+                            log!("own_other_eye: ready in {} ms", start.elapsed().as_millis());
+                        }
+                        let _ = send.send(made);
+                    });
+                })
+                .map_err(|e| format!("no thread for the shaders: {e}"))?;
+            self.coming = Some(coming);
+            return Ok(false);
+        };
+        let made = match coming.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err("the shaders were not made".into()),
+            Ok(made) => made,
+        };
+        self.coming = None;
+        self.gpu = Some(made?);
+        Ok(true)
+    }
+
+    /// (Tests: the shaders at once.)
+    #[cfg(test)]
+    pub(crate) unsafe fn now(device: &ID3D12Device) -> OtherEye {
+        OtherEye {
+            gpu: Some(Gpu::new(device.clone()).expect("the shaders")),
+            ..Default::default()
+        }
     }
 
     /// Why a frame was not used (once in the log each).
@@ -132,6 +188,14 @@ impl OtherEye {
     ) -> Option<Warped> {
         if self.dead {
             return None;
+        }
+        match self.ready(device) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(why) => {
+                self.give_up(&why);
+                return None;
+            }
         }
         let Some(eye) = render::drawn_for(frame.eye) else {
             return self.refuse("it was drawn for no eye");
@@ -212,7 +276,8 @@ impl OtherEye {
             full: frame.width as f32,
             ..Default::default()
         };
-        if crate::config::get().stereo_show_depth {
+        let asked = cfg!(test) && std::env::var_os("VIVR_SHOW").is_some();
+        if crate::config::get().stereo_show_depth || asked {
             consts.flags |= SHOW;
         }
         let now = Source {
@@ -231,7 +296,7 @@ impl OtherEye {
                 });
             }
         }
-        let made = self.draw(device, list, &now, motion, then.as_ref(), format, &consts);
+        let made = self.draw(list, &now, motion, then.as_ref(), format, &consts);
         match made {
             Ok(()) => {
                 MADE.fetch_add(1, Ordering::Relaxed);
@@ -239,20 +304,22 @@ impl OtherEye {
                 self.gpu.as_ref().map(|g| warped(g, bar, frame.width))
             }
             Err(why) => {
-                self.dead = true;
-                self.let_go();
-                REFUSED.fetch_add(1, Ordering::Relaxed);
-                log!("own_other_eye: off for this run: {why}");
+                self.give_up(&why);
                 None
             }
         }
     }
 
+    fn give_up(&mut self, why: &str) {
+        self.dead = true;
+        self.gpu = None;
+        REFUSED.fetch_add(1, Ordering::Relaxed);
+        log!("own_other_eye: off for this run: {why}");
+    }
+
     /// The four passes. An error comes before anything is recorded.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn draw(
         &mut self,
-        device: &ID3D12Device,
         list: &ID3D12GraphicsCommandList,
         now: &Source,
         motion: &ID3D12Resource,
@@ -261,11 +328,6 @@ impl OtherEye {
         consts: &Constants,
     ) -> Result<(), String> {
         self.last = None;
-        if self.gpu.is_none() {
-            let start = std::time::Instant::now();
-            self.gpu = Some(Gpu::new(device.clone())?);
-            log!("own_other_eye: ready in {} ms", start.elapsed().as_millis());
-        }
         let Some(gpu) = self.gpu.as_mut() else {
             return Err("no passes".into());
         };
