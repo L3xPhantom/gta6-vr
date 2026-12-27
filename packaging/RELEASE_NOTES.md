@@ -1,5 +1,5 @@
 **Experimental VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
-Mod 0.9.187 · host 0.5.48 · HUD 0.2.4 · launcher 0.2.2 · game build 1.0.2.1 only.
+Mod 0.9.194 · host 0.5.78 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
 
 ### Install
 
@@ -7,7 +7,7 @@ Mod 0.9.187 · host 0.5.48 · HUD 0.2.4 · launcher 0.2.2 · game build 1.0.2.1 
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.187.zip` below.
+1. Download `gta6-vr-v0.9.194.zip` below.
 2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
 3. Frame generation **off**, HDR **off**.
 4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
@@ -17,9 +17,54 @@ Mod 0.9.187 · host 0.5.48 · HUD 0.2.4 · launcher 0.2.2 · game build 1.0.2.1 
 
 Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: [play guide](https://github.com/vilaherba-design/gta6-vr/blob/main/docs/GUIDE.md).
 
-> **How this was tested:** everything new here has only been tried in the game (vodka-continued, and VODKA 0.9.2 for the older changes) with a **simulated headset**, not yet with a real Quest. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
+> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New since 0.9.186
+### New since 0.9.187
+
+**Picture**
+
+- **Sharper**: the game now draws only the part of the picture your eyes see, with the same number of pixels (`square_view`), and the eye pictures keep their full size. The launcher now recommends DLSS Balanced.
+- **Two profiles in the launcher**: "Most detail", or "Smooth (more fps)", which draws VR at 2880x1920.
+- **DLSS 5 is turned off for the VR session** if you have it on in VODKA, and put back afterwards.
+- **Experimental, off by default**, only with alternate eyes: `own_other_eye = true` in `vivr_host.toml` makes the second eye's picture with our own code instead of PureDark's add-on. Moving hands and passing cars come out more whole, but the back edge of the slide often looks frayed while you aim still.
+
+**Driving**
+
+- **Steer with both hands**: each grip takes the wheel when that hand is at it, and you can go hand over hand.
+- **The pistol stays in your left hand** after you let go of the grip, sits in it properly, and shoots where its barrel points. It goes away when that hand takes the wheel, or after some 15 to 20 seconds without using it.
+- Fixed: the pistol could not be seen in a car, and the view moved after the pause menu.
+
+**Weapons**
+
+- **The weapon wheel opens over the 3D view**, no longer on a flat screen.
+- **Straight bullets**: shots go exactly where the gun points. VR menu > Weapons > "Straight bullets" turns it off, or only for shotguns.
+- **Virtual stock**: a long gun held with both hands trembles less. VR menu > Weapons > "Virtual stock".
+- **Magazines**: close the left grip at your belt to take one and keep it closed up to the gun. If you open your hand on the way, you drop it. An arm that just hangs down no longer brings one.
+- The left hand holds a long gun properly again right after a reload.
+
+**Fixed**
+
+- **VR stays on when you jump or fall**: the view no longer goes to third person.
+- **The game closed by itself while starting**: two causes found and fixed. `start_fixes = false` in `vivr_host.toml` turns this off.
+- **Stretched fingers**: we found the cause, a hand held at the face while the mod read the body.
+- **Rifle scopes**: the view no longer jumps to another side when you start to aim.
+- The game's camera shake is kept off the view when you shoot.
+- B closes the big map every time.
+- The black or stuck picture in the headset ([#11](https://github.com/vilaherba-design/gta6-vr/issues/11)) is fixed for the player who reported it, since 0.9.187.
+
+**Upgrading:** replace the `.dll` files and the launcher. Your settings are kept, and the new ones start turned on, except the experimental one. If you keep your own `vivr_host.toml`, set `stereo_width = 0` in it for the sharper picture.
+
+### Known problems
+
+- **Sometimes the weapon wheel does not open.** We are looking into it.
+- With both hands on the wheel, a hand is sometimes drawn in the lap or off the rim. The car still turns properly.
+- In a lorry, the shirt can cross the view for a moment a few seconds after you sit down.
+- Tall ladders, revolvers, flash grenades and shooting with the parachute open are untested.
+- Reloading the Boomer launcher works, but its round can't be seen in the hand.
+- Torn or repeated bits can show beside the gun, the hands and cars with alternate eyes and PureDark.
+- Looking straight down while crouched, a corner of the sleeve can still be cut.
+
+### New in 0.9.187
 
 **Controls that changed**
 
@@ -28,26 +73,12 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 **Fixed**
 
-- In a car the pistol is seen in your left hand again (0.9.192): it was being drawn on your back.
-- In a car the pistol sits in the left hand as it does in the right one on foot, and the shot goes where its barrel points (0.9.193).
-- In a car the pistol stays in the hand when you let go of the grip (0.9.193). It goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for some 15 to 20 seconds. `veh_gun_stays = false` in `vivr.toml` puts it away as soon as you let go, as before.
-- With the left hand raised to aim, its grip no longer takes the steering wheel (0.9.193).
-- A magazine is taken only by closing the left grip at your belt, and it is dropped if you open your hand on the way (0.9.194). Before, an arm that hung down and came up to the gun brought one, even after a single shot.
-- B goes back in the big map even when the game doesn't say that the map is open (0.9.194). Before, it could be taken for bullet time there.
-- VR stays on when you jump or fall (0.9.194): the view no longer goes to third person for a moment.
-- **Straight bullets** (0.9.194): shots go exactly where the gun points. VR menu > Weapons > Straight bullets turns it off, or only for shotguns.
-- The game's camera shake is kept off before it is seen when you shoot (0.9.194).
-- The left hand holds a long gun properly again right after a reload (0.9.194).
-- In a car the view stays where it was after the pause menu (0.9.192).
-- The game no longer closes by itself about five seconds after it is opened (host 0.5.70). `start_fixes = false` in `vivr_host.toml` turns this off.
 - **Magazines** stay in place in the hand, also after reloading several times in a row.
 - **Long guns**: the hands hold them from outside, without the fingers going into the gun.
 - **Big map**: the pause menu shows the whole map, not only its icons.
-- **Fingers stretched towards the body** (0.9.194): it was the mod itself, when a hand was at the face as the body was read. It no longer does that.
+- **Fingers stretched towards the body**: when the fingers come off the hand, the mod now puts them back.
 - After turning VR off and on with Numpad0, you can pick things up again.
 - **Launcher**: with VODKA's own mods turned off, VISE no longer starts either.
-
-**Upgrading:** replace the `.dll` files and the launcher. Your settings are kept.
 
 ### New in 0.9.186
 
@@ -62,7 +93,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 **Moving around**
 
 - **Doors by hand**: close the grip on a door and move it, or push it open.
-- **Steer by hand**: the right grip takes hold of the wheel (since 0.9.192 the left one too, in a car, with that hand at the wheel). On a motorbike, lean your body to move the rider's weight.
+- **Steer by hand**: the right grip takes hold of the wheel. On a motorbike, lean your body to move the rider's weight.
 - **Planes, helicopters and the parachute** have their own controls, and armed aircraft can shoot.
 - **Food from the chest** to your mouth gives health back, and the **radar and ammo on your left wrist** show when you look at it.
 
@@ -84,16 +115,6 @@ All of it with drawings: [play guide](https://github.com/vilaherba-design/gta6-v
 - Probable fix for a black or frozen headset picture ([#11](https://github.com/vilaherba-design/gta6-vr/issues/11)): the host no longer follows other programs' tiny windows. We could not reproduce it, so please tell us if it helps.
 
 **vodka-continued** works with the launcher and with `play_vr_vodka.cmd`.
-
-**Upgrading:** replace the `.dll` files and the launcher. Your settings are kept, and the new ones start turned on.
-
-### Known problems
-
-- Tall ladders, revolvers, flash grenades and shooting with the parachute open are untested.
-- Reloading the Boomer launcher works, but its round can't be seen in the hand.
-- Small specks can be left beside the gun with alternate eyes and PureDark.
-- Looking straight down while crouched, a corner of the sleeve can still be cut.
-- The game sometimes closes a few seconds after starting. In our tests it also did so without any mod: start it again.
 
 ### New in 0.9.175
 
