@@ -236,8 +236,9 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
 // The game or the headset was late for a moment, and the frame in between is not here: nothing says how
 // the hand and what it holds moved since. Looked for: the one way, for all of it, that takes what the
 // made eye sees of them now to what it saw then, by their depth. One group, and only for such a
-// picture. The answer goes in a row of `landed` under the picture: the way, then, for each tile of
-// the picture, 1 where it does not explain what is there (the other hand moved by itself).
+// picture. The answer goes in a row of `landed` under the picture: the way (five numbers, see `held_was`),
+// then, for each tile of the picture, 1 where it does not explain what is there (the other hand moved by
+// itself).
 
 // What an arm reaches: the floor and the walls are not much farther.
 #define HELD (near_plane / 0.8)
@@ -249,23 +250,45 @@ static const uint SAMPLES = 3600;
 groupshared float seen_z[SAMPLES];
 groupshared uint coarse_best;
 groupshared uint fine_best;
+groupshared uint last_best;
+groupshared uint held_sum;
+groupshared uint held_count;
+groupshared uint held_low_x;
+groupshared uint held_low_y;
+groupshared uint held_high_x;
+groupshared uint held_high_y;
+static float held_z = 0; // how near what is held is, on the whole
 
-int2 sample_at(uint i) { return int2((float2(i % GRID.x, i / GRID.x) + 0.5) * float2(size) / float2(GRID)); }
+// (Not in straight rows: along an edge each falls at another part of its square, so that the edge is
+// placed far closer than a square, 48 pixels at 4K.)
+static float2 area_from = 0, area_size = float2(size); // the part of the picture they are spread over
+int2 sample_at(uint i) {
+    float2 c = float2(i % GRID.x, i / GRID.x);
+    return int2(area_from + (c + 0.05 + 0.9 * frac(c.yx * 0.618034)) * area_size / float2(GRID));
+}
+
+// Where a held thing's point was in the last picture, for one way of all of it: by so much to the side as
+// it is near (`by.xy`: for a thing at the eye), by `by.zw` more however near (it turned), and `then` times
+// as near as now.
+float2 held_was(float2 c, float z, float4 by, float then) {
+    float2 middle = (float2(size) - 1) * 0.5;
+    return middle + (c + with_head(c, 0) - middle) * then + by.xy * z + by.zw;
+}
 
 // The last picture's depth where a way leads from a point; below 0: past the border.
-float old_z_of(uint i, float2 by) {
-    float2 c = float2(sample_at(i));
-    float2 o = c + with_head(c, 0) + by;
+float old_z_of(uint i, float4 by, float then) {
+    float z = seen_z[i];
+    float2 o = held_was(float2(sample_at(i)), z > HELD ? z : held_z, by, then);
     if (any(o < 0) || any(o > float2(size) - 1)) return -1;
     return old_depth.Load(int3(clamp(int2(floor((o + 0.5) * float2(active) / float2(size) + old_jitter)), int2(0, 0), int2(active) - 1), 0));
 }
 
 // How badly a way explains one point: 0 to 1; below 0: neither picture has the hand there. `steep`: how
 // little the depth may differ, once what was `then` times as near is taken as far as now.
-float mismatch(uint i, float2 by, float steep, float then) {
+float mismatch(uint i, float4 by, float steep, float then) {
     float a = seen_z[i];
     if (a < 0) return -1; // (a hole: not known)
-    float b = old_z_of(i, by);
+    float b = old_z_of(i, by, then);
     if (b < 0) return a > HELD ? 0.5 : -1; // (past the border: not known either)
     if (a <= HELD && b <= HELD) return -1;
     if (a <= HELD || b <= HELD) return 1;
@@ -274,12 +297,12 @@ float mismatch(uint i, float2 by, float steep, float then) {
 }
 
 // How many times as near it all was then, if a way is right: the hand comes and goes, too.
-float nearer_then(float2 by) {
+float nearer_then(float4 by, float then) {
     float sum = 0, count = 0;
     [loop] for (uint k = 0; k < SAMPLES; k++) {
         float now = seen_z[k];
         if (now <= HELD) continue;
-        float was = old_z_of(k, by);
+        float was = old_z_of(k, by, then);
         if (was <= HELD || abs(now - was) > 0.25 * now) continue;
         sum += was / now;
         count++;
@@ -291,36 +314,90 @@ float nearer_then(float2 by) {
 float2 coarse_way(uint i) { return (float2(i % 40, i / 40) - float2(20, 12)) * (32 * size.y / 2160.0); }
 float2 fine_way(uint i) { return (float2(i % 32, i / 32) - 16) * (3 * size.y / 2160.0); }
 
+// (Last within 15, for eight shares, 1 down to -0.75, of it that are the same however near a point is.)
+float4 last_way(uint i, float2 from) {
+    float2 by = from + (float2(i % 11, i / 11 % 11) - 5) * (3 * size.y / 2160.0) / held_z;
+    float same = 1 - float(i / 121) * 0.25;
+    return float4(by * (1 - same), by * same * held_z);
+}
+
+// What the frame has at the points (what landed: its depth).
+void look(uint i) {
+    [loop] for (uint a = i; a < SAMPLES; a += 1024) {
+        uint v = out_landed[sample_at(a)];
+        seen_z[a] = v == 0 ? -1 : asfloat((v >> 12) << 10);
+    }
+}
+
 [numthreads(1024, 1, 1)]
 void hand_cs(uint i : SV_GroupIndex) {
     if (i == 0) {
         coarse_best = 0xffffffff;
         fine_best = 0xffffffff;
+        last_best = 0xffffffff;
+        held_sum = 0;
+        held_count = 0;
+        held_low_x = 0xffffffff;
+        held_low_y = 0xffffffff;
+        held_high_x = 0;
+        held_high_y = 0;
     }
+    look(i);
     [loop] for (uint a = i; a < SAMPLES; a += 1024) {
-        uint v = out_landed[sample_at(a)];
-        seen_z[a] = v == 0 ? -1 : asfloat((v >> 12) << 10);
+        if (seen_z[a] <= HELD) continue;
+        uint2 c = uint2(sample_at(a));
+        InterlockedAdd(held_sum, uint(min(seen_z[a], 1) * 65536));
+        InterlockedAdd(held_count, 1);
+        InterlockedMin(held_low_x, c.x);
+        InterlockedMin(held_low_y, c.y);
+        InterlockedMax(held_high_x, c.x);
+        InterlockedMax(held_high_y, c.y);
     }
     GroupMemoryBarrierWithGroupSync();
+    held_z = held_count > 0 ? float(held_sum) / 65536 / float(held_count) : HELD;
     if (i < 1000) {
-        float2 by = coarse_way(i);
+        float2 by = coarse_way(i) / held_z;
         float sum = 0;
-        [loop] for (uint k = 0; k < SAMPLES; k += (k % GRID.x) + 2 >= GRID.x ? GRID.x + 2 : 2) sum += max(0, mismatch(k, by, 6, 1));
-        InterlockedMin(coarse_best, (uint(min(sum * 64 + length(by) * 100 / size.y, 4000000.0)) << 10) | i);
+        [loop] for (uint k = 0; k < SAMPLES; k += (k % GRID.x) + 2 >= GRID.x ? GRID.x + 2 : 2) sum += max(0, mismatch(k, float4(by, 0, 0), 6, 1));
+        InterlockedMin(coarse_best, (uint(min(sum * 64 + length(by) * held_z * 100 / size.y, 4000000.0)) << 10) | i);
     }
     GroupMemoryBarrierWithGroupSync();
-    float2 from = coarse_way(coarse_best & 1023);
+    float2 from = coarse_way(coarse_best & 1023) / held_z;
+    float about = nearer_then(float4(from, 0, 0), 1);
+    GroupMemoryBarrierWithGroupSync();
+    // (Now close together, where the hand is.)
+    if (held_count > 0) {
+        float2 margin = float2(size) / float2(GRID) * 1.5;
+        area_from = max(float2(held_low_x, held_low_y) - margin, 0);
+        area_size = min(float2(held_high_x, held_high_y) + margin, float2(size) - 1) - area_from;
+    }
+    look(i);
+    GroupMemoryBarrierWithGroupSync();
     {
-        float2 by = from + fine_way(i);
-        float then = nearer_then(by);
+        float2 by = from + fine_way(i) / held_z;
+        float then = nearer_then(float4(by, 0, 0), about);
+        float sum = 0;
+        [loop] for (uint k = 0; k < SAMPLES; k++) sum += max(0, mismatch(k, float4(by, 0, 0), 30, then));
+        InterlockedMin(fine_best, (uint(min(sum * 64 + length(by) * held_z * 100 / size.y, 4000000.0)) << 10) | i);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    from += fine_way(fine_best & 1023) / held_z;
+    // (And how much of it is the same however near.)
+    [branch] if (i < 968) {
+        float4 by = last_way(i, from);
+        float then = nearer_then(by, about);
         float sum = 0;
         [loop] for (uint k = 0; k < SAMPLES; k++) sum += max(0, mismatch(k, by, 30, then));
-        InterlockedMin(fine_best, (uint(min(sum * 64 + length(by) * 100 / size.y, 4000000.0)) << 10) | i);
+        InterlockedMin(last_best, (uint(min(sum * 64 + length(by.zw) * 100 / size.y, 4000000.0)) << 10) | i);
     }
     GroupMemoryBarrierWithGroupSync();
-    float2 found = from + fine_way(fine_best & 1023);
-    float then = nearer_then(found);
-    if (i == 0) out_landed[uint2(0, size.y)] = (uint(int(round(found.x)) + 32768) << 16) | uint(int(round(found.y)) + 32768);
+    area_from = 0;
+    area_size = float2(size);
+    look(i);
+    GroupMemoryBarrierWithGroupSync();
+    float4 found = last_way(last_best & 1023, from);
+    float then = nearer_then(found, about);
+    if (i < 5) out_landed[uint2(i, size.y)] = asuint(i < 4 ? found[i] : then);
     if (i < TILES.x * TILES.y) {
         // (Of what is held in and around the tile now: how much was not there.)
         int2 first = (int2(i % TILES.x, i / TILES.x) - 1) * 5;
@@ -333,9 +410,9 @@ void hand_cs(uint i : SV_GroupIndex) {
             if (m < 0 || seen_z[n] <= HELD) continue;
             count++;
             // (Something nearer then: the made eye sees more of a near thing's side than the frame shows.)
-            if (old_z_of(n, found) < seen_z[n]) bad += m;
+            if (old_z_of(n, found, then) < seen_z[n]) bad += m;
         }
-        out_landed[uint2(1 + i, size.y)] = bad >= 3 && bad > 0.4 * count ? 1 : 0;
+        out_landed[uint2(5 + i, size.y)] = bad >= 3 && bad > 0.4 * count ? 1 : 0;
     }
 }
 
@@ -347,13 +424,23 @@ float made_z(int2 p) {
     return v == 0 ? -1 : asfloat((v >> 12) << 10);
 }
 
+#ifdef MISSED
+// Where a held thing's point was in the last picture, and how many times as near.
+float held_then() { return asfloat(landed.Load(int3(4, size.y, 0))); }
+float2 held_was(float2 c, float z) {
+    float4 by;
+    [unroll] for (int i = 0; i < 4; i++) by[i] = asfloat(landed.Load(int3(i, size.y, 0)));
+    return held_was(c, z, by, held_then());
+}
+#endif
+
 // How a point of the frame moved since the made eye's last picture. (The hand: `hand_cs`.)
 float2 way_at(int2 s) {
     float2 m = way.Load(int3(s, 0));
 #ifdef MISSED
     float z = guide.Load(int3(s, 0));
-    uint v = landed.Load(int3(0, size.y, 0));
-    if (z > HELD) m = with_head(float2(float(s.x) + shift * z, s.y), 0) + float2(int(v >> 16) - 32768, int(v & 65535u) - 32768);
+    float2 c = float2(float(s.x) + shift * z, s.y);
+    if (z > HELD) m = held_was(c, z) - c;
 #endif
     return m;
 }
@@ -599,7 +686,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
 
 #ifdef MISSED
     uint2 tile = uint2(p) * TILES / size;
-    held_gone = landed.Load(int3(1 + tile.y * TILES.x + tile.x, size.y, 0)) != 0;
+    held_gone = landed.Load(int3(5 + tile.y * TILES.x + tile.x, size.y, 0)) != 0;
     // (Its own side is not known then: what is at both ends of a gap in it.)
     if (hole && held_gone && other_x >= 0 && abs(toward - away) <= 160 && far_z > near_plane / 1.5
         && made_z(int2(other_x, p.y)) > near_plane / 1.5) crack = true;
@@ -759,6 +846,18 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     float behind_z = max(min((far_z + near_z) * 0.5, far_z * 1.12), near_z * 0.25);
                     // The side goes away from the eye: what is not the head's turn is less there.
                     float side_z = old_z(q);
+#ifdef MISSED
+                    // (Which point of the side this is, by its own depth. One of the side turned away now
+                    // leads back to somewhere else.)
+                    if (near_z > HELD) {
+                        float2 last = q;
+                        [loop] for (int n = 0; n < 6; n++) {
+                            last = q;
+                            if (in_old(q)) q = held_was(pf, max(old_z(q) / held_then(), HELD));
+                        }
+                        if (any(abs(q - last) > 2) || !in_old(q)) near_z = -1;
+                    } else
+#endif
                     if (side_z > behind_z && side_z < near_z) {
                         float2 turn = with_head(pf, 0);
                         float2 nearer = pf + turn + (near_way - turn) * (side_z / near_z);
@@ -777,7 +876,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
                     }
-                    if (hole || d > behind_z) {
+                    if (near_z > 0 && (hole || d > behind_z)) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
