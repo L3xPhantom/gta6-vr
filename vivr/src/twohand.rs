@@ -827,7 +827,9 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
         .filter(|a| a.iter().all(|v| v.is_finite()));
     // (The test's hands have no grip: closed from the belt to the gun.)
     let grip = if mode == TEST {
-        Some(f32::from((5_100_000..6_400_000).contains(&(now_us % 8_000_000)) as u8))
+        Some(f32::from(
+            (5_100_000..6_400_000).contains(&(now_us % 8_000_000)) as u8,
+        ))
     } else {
         crate::fingers::left_grip(now_us)
     };
@@ -1262,9 +1264,7 @@ pub fn flags(now_us: u64) -> u32 {
 /// The left hand is at the waist, where its grip is the magazine's and no holster's or thing's; or
 /// it has one.
 pub fn belt_claims(now_us: u64) -> bool {
-    KEPT.with(|k| {
-        now_us.saturating_sub(k.ready_us) < 200_000 && (k.belt.1 || k.mag.carried)
-    })
+    KEPT.with(|k| now_us.saturating_sub(k.ready_us) < 200_000 && (k.belt.1 || k.mag.carried))
 }
 
 /// Whether a magazine can be put in by hand now: both hands are the player's, one with a gun.

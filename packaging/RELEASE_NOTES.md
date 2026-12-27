@@ -34,12 +34,16 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 - With the left hand raised to aim, its grip no longer takes the steering wheel (0.9.193).
 - A magazine is taken only by closing the left grip at your belt, and it is dropped if you open your hand on the way (0.9.194). Before, an arm that hung down and came up to the gun brought one, even after a single shot.
 - B goes back in the big map even when the game doesn't say that the map is open (0.9.194). Before, it could be taken for bullet time there.
+- VR stays on when you jump or fall (0.9.194): the view no longer goes to third person for a moment.
+- **Straight bullets** (0.9.194): shots go exactly where the gun points. VR menu > Weapons > Straight bullets turns it off, or only for shotguns.
+- The game's camera shake is kept off before it is seen when you shoot (0.9.194).
+- The left hand holds a long gun properly again right after a reload (0.9.194).
 - In a car the view stays where it was after the pause menu (0.9.192).
 - The game no longer closes by itself about five seconds after it is opened (host 0.5.70). `start_fixes = false` in `vivr_host.toml` turns this off.
 - **Magazines** stay in place in the hand, also after reloading several times in a row.
 - **Long guns**: the hands hold them from outside, without the fingers going into the gun.
 - **Big map**: the pause menu shows the whole map, not only its icons.
-- **Fingers stretched towards the body**: when the game takes the fingers off the hand, the mod now puts them back. We don't know yet what makes the game do it. If you still see it, please send us `vivr.log` and the time it happened.
+- **Fingers stretched towards the body** (0.9.194): it was the mod itself, when a hand was at the face as the body was read. It no longer does that.
 - After turning VR off and on with Numpad0, you can pick things up again.
 - **Launcher**: with VODKA's own mods turned off, VISE no longer starts either.
 

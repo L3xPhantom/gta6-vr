@@ -417,9 +417,8 @@ pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<
         if inside[0] { GAME_HOLSTER_L } else { 0 } | if inside[1] { GAME_HOLSTER_R } else { 0 };
     FLAGS.store(u64::from(flags) | (now_us / 1000) << 32, Ordering::Relaxed);
     // The left hand at its hip with a gun that has room in the other: that grip takes a magazine.
-    let belt = |g: &Grab| {
-        g.hand == 0 && g.place == Place::LeftHip && crate::twohand::belt_claims(now_us)
-    };
+    let belt =
+        |g: &Grab| g.hand == 0 && g.place == Place::LeftHip && crate::twohand::belt_claims(now_us);
     if let Some(g) = grab.filter(|g| !belt(g)) {
         GRAB_CODE.store(
             (g.place as u32 + 1) | (g.hand as u32) << 8,
