@@ -114,7 +114,7 @@ Los demás botones, en cualquier vehículo de tierra o agua:
 | Y | Bajar |
 | A | Freno de mano, como el gatillo derecho |
 | B | Luces; mantenido, agacharse |
-| X | Golpear |
+| X | Golpear; en coche, abre la puerta de golpe |
 | Apretar el stick izquierdo | Bocina, o nitro si lo lleva |
 | Stick derecho apretado e inclinado a la izquierda o a la derecha | Intermitentes |
 | Lo mismo, mantenido a la izquierda | Menú del vehículo |
@@ -131,7 +131,7 @@ Los demás botones, en cualquier vehículo de tierra o agua:
 
 <img src="guide/es/parachute.svg" alt="Qué hacen los mandos con el paracaídas" width="900">
 
-Con el paracaídas abierto, la vista gira contigo. Se cambia en menú VR > **Game** > **Turn with the chute**.
+Para disparar con el paracaídas abierto, mantén el gatillo izquierdo y aprieta el agarre derecho: una bala por apretón. La vista gira contigo. Se cambia en menú VR > **Game** > **Turn with the chute**.
 
 ## Escaleras
 
@@ -191,7 +191,7 @@ Si el juego se cierra, manda `vivr_host.log` y `vivr.log` en un [aviso de fallo]
 
 ## Fallos conocidos
 
-- Las escaleras altas, los revólveres y las granadas cegadoras están sin probar.
+- Las granadas cegadoras están sin probar.
 - Al mirar recto hacia abajo agachado, aún se puede cortar una esquina de la manga.
-- Todo lo nuevo desde la 0.9.175 solo se ha probado con unas gafas simuladas. Falta probar a disparar con el paracaídas abierto.
+- Todo lo nuevo desde la 0.9.175 solo se ha probado con unas gafas simuladas.
 - Al recargar el lanzagranadas Boomer, la granada no se ve en la mano.

@@ -4775,7 +4775,9 @@ impl Frame {
             && !phone::out(now_us)
             // The left grip closing may be the weapon wheel's, whose stick this is; in a vehicle, with
             // it closed on the gun, the right stick drives (host, padmap.rs).
-            && self.hands.grip(0).is_none_or(|g| g < lookback::LEFT_OPEN)
+            // (On foot, closed on a long gun, it is neither.)
+            && (self.hands.grip(0).is_none_or(|g| g < lookback::LEFT_OPEN)
+                || t.on_foot && twohand::holding(now_us) > 0.0)
             && if seated {
                 !t.on_foot
             } else {

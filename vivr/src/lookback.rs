@@ -148,9 +148,11 @@ pub fn place(from_middle: f32, cabin: bool, flies: bool) -> Vec3 {
     }
 }
 
-const NECK_M: f32 = 0.20;
-const OPEN_BACK_M: f32 = 0.30;
-const OPEN_UP_M: f32 = 0.08;
+/// Tried in the game (0.9.197): with less, the character's clothes or the gun on its back are in the
+/// picture; with 0.40 in an aircraft the eyes are inside a helicopter's seat.
+const NECK_M: f32 = 0.30;
+const OPEN_BACK_M: f32 = 0.60;
+const OPEN_UP_M: f32 = 0.22;
 
 /// How far to a side (m, to the right) the picture goes for the look back from a seat `from_middle`
 /// to the right of the car's middle.

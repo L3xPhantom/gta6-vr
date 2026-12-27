@@ -193,7 +193,7 @@ The other buttons, in any vehicle on land or water:
 | Y | Get out |
 | A | Handbrake, as the right trigger |
 | B | Headlights; held, duck |
-| X | Hit |
+| X | Hit; in a car, throws the door open |
 | Left stick click | Horn, or nitrous if it has it |
 | Right stick pressed in and tilted left or right | Indicators |
 | The same, held left | Vehicle menu |
@@ -212,7 +212,8 @@ The other buttons, in any vehicle on land or water:
 <img src="guide/parachute.svg" alt="What the Quest controllers do with the parachute" width="900">
 
 - **Parachute:** A opens it while you fall. Each trigger is the brake of its side, and the view turns
-  with you (menu > Game > "Turn with the chute").
+  with you (menu > Game > "Turn with the chute"). To shoot, hold the left trigger and close the right grip:
+  one bullet each time.
 
 ### Ladders
 
@@ -288,9 +289,8 @@ hand only for things the menu doesn't have (each line is explained in the file):
 
 ## Known problems
 
-- Tall ladders, revolvers and flash grenades are untested.
-- Everything new since 0.9.175 has only been tried with a simulated headset. Shooting with
-  the parachute open has not been tried.
+- Flash grenades are untested.
+- Everything new since 0.9.175 has only been tried with a simulated headset.
 - The round of the Boomer launcher can't be seen in the hand while reloading.
 - Looking straight down while crouched, a corner of the sleeve can still be cut.
 - The game sometimes closes about 5 seconds after starting. It also happens without any mod: start it

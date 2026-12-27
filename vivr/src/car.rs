@@ -175,7 +175,7 @@ pub const GAIN_MAX_STEP: f32 = 0.3;
 /// On foot after getting out, the game's camera is turned under the view (its right stick, as
 /// snap turn does) until the offset is below this (radians), or for at most this long (us).
 pub const ALIGN_DONE: f32 = 0.03;
-pub const ALIGN_MAX_US: u64 = 3_000_000;
+pub const ALIGN_MAX_US: u64 = 6_000_000;
 /// The stick's push while turning it, at least this part of a full push (0.9.197: with 0.35 the
 /// camera was seen to stop some 12 degrees short, with 0.55 below 2); full from this offset
 /// (radians).
