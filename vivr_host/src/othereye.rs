@@ -9,14 +9,15 @@
 //!
 //! What this has against the add-on: the holes beside near things are not filled with repeated
 //! pieces of them, soft edges go with their own thing, and there is no closed file to download.
-//! The work is in `othereye.hlsl`, five compute passes.
+//! The work is in `othereye.hlsl`, five compute passes, and one more after a missed frame (the game or
+//! the headset was late): no motion leads to the last picture then, and how the hand moved is looked for.
 //!
 //! Runs on the headset thread only, recording into the renderer's list; the caller makes sure
 //! the card has finished the last list this was recorded into (one set of textures and
 //! descriptors). Anything not as expected: `None`, and the caller does what it did without it.
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use windows::core::{s, Interface, PCSTR};
@@ -66,13 +67,17 @@ const WRITTEN: usize = 5;
 /// Ours: guide, way, shaped, landed, and the picture (in the order of u0 to u4).
 const OURS: usize = 5;
 /// The passes, and what goes before the shader's text for each.
-const PASSES: [(PCSTR, &str); 5] = [
+const PASSES: [(PCSTR, &str); 6] = [
     (s!("guide_cs"), ""),
     (s!("edges_cs"), ""),
     (s!("scatter_cs"), ""),
     (s!("fill_cs"), ""),
     (s!("fill_cs"), "#define HOLES\n"),
+    (s!("hand_cs"), ""),
 ];
+/// Pictures made with a last picture older than the motion (a frame between was missed): how the hand
+/// moved since is looked for (`hand_cs`).
+pub(crate) static MISSED: AtomicU64 = AtomicU64::new(0);
 
 /// The state textures are read in here.
 const READABLE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
@@ -319,7 +324,7 @@ impl OtherEye {
         log!("own_other_eye: off for this run: {why}");
     }
 
-    /// The five passes. An error comes before anything is recorded.
+    /// The passes. An error comes before anything is recorded.
     unsafe fn draw(
         &mut self,
         list: &ID3D12GraphicsCommandList,
@@ -476,12 +481,13 @@ impl Gpu {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             ..Default::default()
         };
-        for format in Self::formats(f) {
+        for (i, format) in Self::formats(f).into_iter().enumerate() {
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 Alignment: 0,
                 Width: u64::from(width),
-                Height: height,
+                // (`landed` has a row under the picture, for what `hand_cs` finds.)
+                Height: height + u32::from(i == 3),
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: format,
@@ -602,7 +608,7 @@ impl Gpu {
         list.ResourceBarrier(&[done(0), done(1), write(2), write(3)]);
         go(1);
         // (What the second pass emptied is written on by the third.)
-        let settle = D3D12_RESOURCE_BARRIER {
+        let settle = || D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
@@ -612,8 +618,15 @@ impl Gpu {
                 }),
             },
         };
-        list.ResourceBarrier(&[done(2), settle]);
+        list.ResourceBarrier(&[done(2), settle()]);
         go(2);
+        if consts.flags & (HAS_OLD | MOTION_LEADS) == HAS_OLD {
+            // (Reads what the third wrote, by the same view.)
+            list.ResourceBarrier(&[settle()]);
+            list.SetPipelineState(&self.passes[5]);
+            list.Dispatch(1, 1, 1);
+            MISSED.fetch_add(1, Ordering::Relaxed);
+        }
         list.ResourceBarrier(&[done(3), write(4)]);
         // (Each writes the points the other leaves out.)
         go(3);
