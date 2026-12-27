@@ -508,16 +508,45 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         float2 at = pf + with_head(pf, 0);
         float any_near = max(old_z(at), max(max(old_z(at + float2(64, 0)), old_z(at - float2(64, 0))),
                                             max(old_z(at + float2(0, 64)), old_z(at - float2(0, 64)))));
-        float least = max(near_plane / 1.5, (far_x < 0 ? 0 : far_z) * 1.12);
+        // (What an arm reaches: the floor by the player's feet is not much farther than that.)
+        float least = max(near_plane / 0.8, (far_x < 0 ? 0 : far_z) * 1.12);
         [branch] if (any_near > least) {
             static const int ROWS[11] = {0, -24, 24, -72, 72, -160, 160, -320, 320, -640, 640};
             [loop] for (int i = 0; i < 11; i++) {
                 int y = p.y + ROWS[i];
                 if (y < 0 || y >= int(size.y)) continue;
                 float rim_z = shaped.Load(int3(rim, y, 0));
-                if (rim_z <= least) continue;
-                float2 q = pf + way.Load(int3(rim, y, 0));
+                if (rim_z <= least) {
+                    // (The arm itself goes on there, and `behind_way` is its way.)
+                    if (i == 0 && rim_z > near_plane / 0.8) break;
+                    continue;
+                }
+                float2 m = way.Load(int3(rim, y, 0));
+                [branch] if (i > 0 || guide.Load(int3(rim, y, 0)) < rim_z * 0.97) {
+                    // Past the thing's end at the border: as it moved there, and on as that changed
+                    // along it. (A row picked by its distance alone would leave a step.)
+                    int end = y, past = p.y;
+                    [loop] for (int k = 0; k < 10 && abs(past - end) > 1; k++) {
+                        int mid = (past + end) / 2;
+                        if (shaped.Load(int3(rim, mid, 0)) > max(least, rim_z * 0.3)) end = mid; else past = mid;
+                    }
+                    int back = p.y > y ? -1 : 1;
+                    if (i == 0 && guide.Load(int3(inside(int2(rim, y - 3)), 0)) > rim_z * 0.9) back = -1;
+                    // (Not its soft edge, that has the motion of what is behind.)
+                    int2 one = inside(int2(rim, end + back * 3)), two = inside(int2(rim, end + back * 35));
+                    float one_z = guide.Load(int3(one, 0)), two_z = guide.Load(int3(two, 0));
+                    if (one_z > max(least, rim_z * 0.3)) {
+                        m = way.Load(int3(one, 0));
+                        if (abs(two_z - one_z) < 0.1 * one_z && two.y != one.y) {
+                            float2 by = (m - way.Load(int3(two, 0))) / float(one.y - two.y);
+                            if (all(abs(by) < 0.5)) m += by * clamp(p.y - one.y, -200, 200);
+                        }
+                    }
+                }
+                float2 q = pf + m;
                 float d = in_old(q) ? old_z(q) : 0;
+                // (Not what hangs on it.)
+                if (d > rim_z * 4) continue;
                 if (d > least && past_border(p.x, d)) {
                     result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                     return;
@@ -531,7 +560,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     float near_z = -1;
     float2 near_way = 0;
     [branch] if (toward >= 0 && (flags & 1)) {
-        static const int NEAR[8] = {1, 3, 6, 12, 24, 48, 96, 160};
+        static const int NEAR[11] = {1, 3, 6, 9, 16, 24, 36, 48, 68, 96, 160};
         // (In a hole: what is within reach of the hand first. A crack in the ground beside a gun is as
         // much of the gun's side as the ground there.)
         int before = -1;
@@ -541,7 +570,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         for (int look = hole ? 0 : 1; look < 2; look++) {
             float need = max(far_z * 1.05, hole && look == 1 ? 0.0005 : 0.01);
             int found = -1;
-            [loop] for (int i = hole ? -1 : 0; i < 8; i++) {
+            [loop] for (int i = hole ? -1 : 0; i < 11; i++) {
                 int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
                 if (x < 0 || x >= width) break;
                 if (made_z(int2(x, p.y)) > need) { found = x; break; }
@@ -550,11 +579,18 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             before = found;
             [branch] if (found >= 0) {
                 float limit = made_z(int2(found, p.y));
-                limit = max(limit * 0.85, (limit + far_z) * 0.5);
+                float halfway = (limit + far_z) * 0.5;
+                limit = max(limit * 0.85, halfway);
                 int lo = p.x, hi = found;
-                [loop] for (int k = 0; k < 9 && abs(hi - lo) > 1; k++) {
+                [loop] for (int k = 0; k < 18 && abs(hi - lo) > 1; k++) {
                     int mid = (lo + hi) / 2;
                     if (made_z(int2(mid, p.y)) > limit) hi = mid; else lo = mid;
+                    // (Within a gun that points away, that is no step: its end is farther on.)
+                    if (abs(hi - lo) <= 1 && limit > halfway && made_z(int2(lo, p.y)) > max(halfway, made_z(int2(hi, p.y)) * 0.97)) {
+                        limit = halfway;
+                        hi = lo;
+                        lo = p.x;
+                    }
                 }
                 near_z = made_z(int2(hi, p.y));
                 // (A step, not a floor or a wall that comes nearer little by little.)
