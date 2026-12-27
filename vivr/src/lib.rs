@@ -2560,6 +2560,7 @@ struct Frame {
     pull: lookback::Pull,
     back: bool,
     round_us: u64,
+    own_turn: lookback::OwnTurn,
     /// When the turning of the game's camera under the view was last looked at (us).
     align_call_us: u64,
     prev_gp: Option<f32>,
@@ -2807,6 +2808,7 @@ impl Frame {
             pull: lookback::Pull::NEW,
             back: false,
             round_us: 0,
+            own_turn: lookback::OwnTurn::NEW,
             align_call_us: 0,
             prev_gp: None,
             car_turn_us: 0,
@@ -3578,7 +3580,21 @@ impl Frame {
         // (Not counting the time it could not: the weapon wheel open, or no call at all, a menu.)
         let gap = now_us.saturating_sub(self.align_call_us);
         self.align_call_us = now_us;
-        if self.aligning_since != 0 && (wheel || gap > AIM_GAP_US) {
+        let mut wait = wheel || gap > AIM_GAP_US;
+        if self.aligning_since != 0 && vf.is_none() && !wheel && !phone::out(now_us) {
+            // The mod has the stick meanwhile: the player's own turn goes on the view.
+            let x = self.hands.right_stick(now_us / 1000).unwrap_or(0.0);
+            let dt = (gap as f32 / 1_000_000.0).min(0.1);
+            let d = self.own_turn.step(x, cfg.snap_turn.to_radians(), dt);
+            if d != 0.0 {
+                self.car_off = wrap_angle(self.car_off + d);
+                (vf, by, rot) = make(self.car_off);
+                wait = true;
+            }
+        } else {
+            self.own_turn = lookback::OwnTurn::NEW;
+        }
+        if self.aligning_since != 0 && wait {
             self.aligning_since = (self.aligning_since + gap).min(now_us);
         }
         if self.aligning_since != 0 {
@@ -4757,14 +4773,13 @@ impl Frame {
             && !self.hands.map()
             && !vrmenu::is_open()
             && !phone::out(now_us)
+            // The left grip closing may be the weapon wheel's, whose stick this is; in a vehicle, with
+            // it closed on the gun, the right stick drives (host, padmap.rs).
+            && self.hands.grip(0).is_none_or(|g| g < lookback::LEFT_OPEN)
             && if seated {
-                // With the left grip closed on the gun the right stick drives (host, padmap.rs).
                 !t.on_foot
-                    && (ride::flying(now_us)
-                        || self.hands.grip(0).is_none_or(|g| g < lookback::LEFT_OPEN))
             } else {
                 t.on_foot
-                    && self.aligning_since == 0
                     && self.chute_heading.is_none()
                     && self.scope_view.is_none()
                     && !pedask::ROAMING.no(now_us)
@@ -4814,13 +4829,14 @@ impl Frame {
                 self.game.step = (push != 0.0).then(|| roomstep::to_xinput([0.0, push]));
             }
         }
-        if let Some(b) = self.veh_frame.filter(|_| self.back && t.cabin) {
+        if let Some(b) = self.veh_frame.filter(|_| self.back) {
             let veh = self.ride_veh;
             if viper_rt::engine::plausible(veh) {
                 // SAFETY: the vehicle the game gave as the player's on this call (`cockpit_frame`).
                 let from =
                     unsafe { viper_rt::engine::position(t.ped) - viper_rt::engine::position(veh) };
-                world = world + b[0] * lookback::to_middle(from.dot(b[0]));
+                let flies = self.ride == ride::Ride::Flying;
+                world = world + car::in_frame(b, lookback::place(from.dot(b[0]), t.cabin, flies));
             }
         }
         // (Not with the weapon wheel open: the game's camera is not ours then.)
@@ -5375,7 +5391,7 @@ impl Frame {
             cfg.turn_angle.to_radians(),
             // Behind a view turned round the body comes at once, or the arms would reach back.
             if self.round_us != 0 && now_us.saturating_sub(self.round_us) < lookback::BODY_US {
-                lookback::BODY_RATE
+                lookback::body_rate(wrap_angle(view - heading), cfg.turn_speed.to_radians())
             } else {
                 cfg.turn_speed.to_radians()
             },

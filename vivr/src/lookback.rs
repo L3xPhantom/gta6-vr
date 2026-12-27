@@ -12,6 +12,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use viper_rt::math::Vec3;
+
 /// Pulled back this far (0 to 1) it counts ...
 const PULL: f32 = 0.75;
 /// ... with no more than this much to a side for each unit back (about 27 degrees) ...
@@ -21,9 +23,25 @@ const LET_GO: f32 = 0.45;
 /// Both ways nearer the middle than this: the next pull counts.
 const REARM: f32 = 0.30;
 
-/// The body turns this fast (radians/s) while it comes round behind the view, for this long (us).
-pub const BODY_RATE: f32 = 15.0;
-pub const BODY_US: u64 = 600_000;
+/// The body turns at most this fast (radians/s) while it comes round behind the view, for this long
+/// (us), and slower the less is left (1/s): what it is told shows a few frames later, and at one
+/// speed to the end it was seen to go up to 45 degrees too far.
+const BODY_RATE: f32 = 12.0;
+const BODY_EASE: f32 = 6.0;
+pub const BODY_US: u64 = 800_000;
+
+/// How fast the body turns with `left` (radians) to go; never slower than it always does.
+pub fn body_rate(left: f32, always: f32) -> f32 {
+    if !left.is_finite() {
+        return always;
+    }
+    (left.abs() * BODY_EASE).min(BODY_RATE).max(always)
+}
+
+/// The player's own smooth turn while the game's camera comes round (radians/s at a full push):
+/// about the game's.
+const OWN_RATE: f32 = 2.0;
+const OWN_DEAD: f32 = 0.15;
 
 /// The left grip open: less than what the host takes for held.
 pub const LEFT_OPEN: f32 = 0.35;
@@ -83,9 +101,59 @@ impl Pull {
     }
 }
 
+/// The player's own turn while the mod has the right stick for the game's camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnTurn {
+    armed: bool,
+}
+
+impl OwnTurn {
+    pub const NEW: Self = Self { armed: false };
+
+    /// One call of `dt` seconds with the stick `x` to the right: how far the view turns (radians,
+    /// left positive), smoothly or, with `snap` above 0, that much for each flick.
+    pub fn step(&mut self, x: f32, snap: f32, dt: f32) -> f32 {
+        if !x.is_finite() || !dt.is_finite() {
+            return 0.0;
+        }
+        if snap > 0.0 {
+            if x.abs() < crate::snap::REARM {
+                self.armed = true;
+            } else if self.armed && x.abs() > crate::snap::FLICK {
+                self.armed = false;
+                return -snap * x.signum();
+            }
+            return 0.0;
+        }
+        if x.abs() <= OWN_DEAD {
+            return 0.0;
+        }
+        -x.signum() * (x.abs() - OWN_DEAD) / (1.0 - OWN_DEAD) * OWN_RATE * dt
+    }
+}
+
+/// Where the eyes go for the look back (vehicle axes, m, from where they are ahead): between the
+/// seats in a car; in an aircraft and on a motorbike also behind the neck, as a head that turns
+/// puts them (the open neck was in the picture).
+pub fn place(from_middle: f32, cabin: bool, flies: bool) -> Vec3 {
+    if cabin || flies {
+        Vec3::new(
+            to_middle(from_middle),
+            if flies { -NECK_M } else { 0.0 },
+            0.0,
+        )
+    } else {
+        Vec3::new(0.0, -OPEN_BACK_M, OPEN_UP_M)
+    }
+}
+
+const NECK_M: f32 = 0.20;
+const OPEN_BACK_M: f32 = 0.30;
+const OPEN_UP_M: f32 = 0.08;
+
 /// How far to a side (m, to the right) the picture goes for the look back from a seat `from_middle`
 /// to the right of the car's middle.
-pub fn to_middle(from_middle: f32) -> f32 {
+fn to_middle(from_middle: f32) -> f32 {
     if from_middle.is_finite() {
         (-from_middle).clamp(-MIDDLE_MOST_M, MIDDLE_MOST_M)
     } else {
@@ -130,6 +198,40 @@ mod tests {
         assert_eq!(p.step(Some([0.3, -0.9])), (false, false));
         p.step(Some([0.0, 0.0]));
         assert_eq!(p.step(Some([f32::NAN, -1.0])), (false, false));
+    }
+
+    #[test]
+    fn the_body_slows_down_as_it_comes_round() {
+        let always = 200f32.to_radians();
+        assert_eq!(body_rate(3.1, always), BODY_RATE);
+        assert_eq!(body_rate(-1.0, always), BODY_EASE);
+        assert_eq!(body_rate(0.1, always), always);
+        assert_eq!(body_rate(f32::NAN, always), always);
+        // Told two frames late, it still does not go past where the player looks.
+        let (mut at, mut told) = (0.0f32, [0.0f32; 2]);
+        for _ in 0..60 {
+            let left = 3.0 - at;
+            assert!(left > -0.15, "{left}");
+            let step = (body_rate(left, always) * 0.025).min(left.abs()) * left.signum();
+            at += told[0];
+            told = [told[1], step];
+        }
+        assert!((3.0 - at).abs() < 0.15, "{at}");
+    }
+
+    #[test]
+    fn the_player_goes_on_turning_while_the_camera_comes_round() {
+        let mut t = OwnTurn::NEW;
+        // Smooth: to the right is negative, nothing at rest.
+        assert!((t.step(1.0, 0.0, 0.1) + 0.2).abs() < 1e-5);
+        assert!(t.step(-0.5, 0.0, 0.1) > 0.0);
+        assert_eq!(t.step(0.1, 0.0, 0.1), 0.0);
+        // Snap: once for each flick, and one held from before does not count.
+        assert_eq!(t.step(0.9, 0.5, 0.1), 0.0);
+        t.step(0.0, 0.5, 0.1);
+        assert_eq!(t.step(0.9, 0.5, 0.1), -0.5);
+        assert_eq!(t.step(0.9, 0.5, 0.1), 0.0);
+        assert_eq!(t.step(f32::NAN, 0.5, 0.1), 0.0);
     }
 
     #[test]
