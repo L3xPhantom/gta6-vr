@@ -257,8 +257,9 @@ float3 old_at(float2 p) { return old_color.SampleLevel(edge, (p + float2(0.5 + b
 
 // Whether a near thing goes on, in the last picture, from its edge (`from`, as far as `z`) to `to`:
 // its hidden side can lie much farther than its edge (a gun held up to the eye), but the way there
-// has no step, and what is behind it has one. `floor_z`: what is behind.
-bool goes_on(float2 from, float2 to, float z, float floor_z) {
+// has no step, and what is behind it has one. `floor_z`: what is behind; `step`: how much of its
+// depth it keeps from one place to the next.
+bool goes_on(float2 from, float2 to, float z, float floor_z, float step) {
     float len = length(to - from);
     int steps = clamp(int(ceil(len * 0.5)), 1, 24);
     float now = z;
@@ -267,10 +268,22 @@ bool goes_on(float2 from, float2 to, float z, float floor_z) {
         // (Something nearer yet in front of it: not its own side.)
         float next = r.y;
         if (next > now * 1.15 && next > z * 1.15) return false;
-        if (next < now * 0.8 || next <= floor_z) return false;
+        if (next < now * step || next <= floor_z) return false;
         now = min(next, z);
     }
     return true;
+}
+
+// How many points of the made picture lie between a point of the frame and the ones beside it (1: as
+// it was). At a slant they can be too far apart to be joined, and still be of one thing.
+float drawn_out(int s, int y) {
+    float z = shaped.Load(int3(s, y, 0));
+    float most = 1;
+    [unroll] for (int i = -1; i <= 1; i += 2) {
+        float beside = s + i >= 0 && s + i < int(size.x) ? guide.Load(int3(s + i, y, 0)) : -1;
+        if (beside > 0 && min(z, beside) > 0.75 * max(z, beside)) most = max(most, 1 + shift * (beside - z) * i);
+    }
+    return most;
 }
 
 // The first point to a side where something landed; -1: none.
@@ -345,6 +358,30 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         }
     }
 
+    // What is at both sides of the hole moved as one (all of it stood still, or it is one thing):
+    // then so did what is in it, and this eye's last picture has it. (Something as far as neither
+    // may be a third thing, that moves: `as_one` waits for that to be looked at.)
+    float far_limit = 0;
+    bool as_one = false;
+    [branch] if (hole && other_x >= 0 && (flags & 1)) {
+        float other_z = made_z(int2(other_x, p.y));
+        float2 a = moved(int2(far_x, p.y)), b = moved(int2(other_x, p.y));
+        float2 o = pf + a;
+        // (Nearer than both sides: something that was before it then, and is not now.)
+        if (all(abs(a - b) < 1.5) && in_old(o)) {
+            float d = old_z(o);
+            if (abs(d - far_z) < 0.04 * far_z + 1e-5 || abs(d - other_z) < 0.04 * other_z) {
+                result[p] = show(old_at(o), float3(0, 0.6, 0.6));
+                return;
+            }
+            as_one = d < other_z;
+        }
+        // (For what stood still, below: how near it can be. The near side, if it moved by itself,
+        // is not a part of that.)
+        bool world = all(abs(b - with_head(float2(other_x, p.y), other_z)) < 1.5);
+        far_limit = other_z * (world ? 1.15 : 0.8);
+    }
+
     // A near thing just beside: is this a part of it that the frame does not show?
     float near_z = -1;
     float2 near_way = 0;
@@ -384,7 +421,11 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     float2 nearer = pf + turn + (near_way - turn) * (side_z / near_z);
                     if (in_old(nearer) && old_z(nearer) > behind_z) q = nearer;
                 }
-                bool same = goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z);
+                // (If it moved as what is behind it did, the place is sure, and a finger before a gun
+                // is a step that can be taken.)
+                float2 back_way = hole ? (far_x >= 0 ? moved(int2(far_x, p.y)) : 1e6) : moved(p);
+                float step = all(abs(near_way - back_way) < 1.5) ? 0.5 : 0.8;
+                bool same = goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step);
                 if (same && (hole || old_z(q) > behind_z)) {
                     result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                     return;
@@ -401,6 +442,16 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float2 q = pf + moved(p);
             if (in_old(q) && abs(old_wide(q).y - z) < 0.12 * z + 1e-5) {
                 result[p] = show(old_at(q), float3(1, 0, 1));
+                return;
+            }
+        }
+        [branch] if ((flags & 1) && drawn_out(s, p.y) > 1.6) {
+            // A side the frame sees at a slant, drawn out over what this eye sees of it: this eye
+            // had it whole, if the same thing is there.
+            float2 q = pf + moved(p);
+            float2 r = in_old(q) ? old_range(q) : float2(1, 0);
+            if (z > r.x * 0.92 && z < r.y * 1.08) {
+                result[p] = show(old_at(q), float3(0.5, 0.5, 0));
                 return;
             }
         }
@@ -422,6 +473,76 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     if (behind && !deeper) {
         result[p] = show(old_at(q), float3(0, 1, 0));
         return;
+    }
+    // Something else was there: with the motion of something as far as it, if that moves by itself.
+    float2 alike = -1;
+    bool gone = false;
+    [branch] if (seen) {
+        static const int FAR[8] = {1, 4, 8, 16, 32, 64, 128, 256};
+        float want = old_z(q);
+        int aside = (far_x > p.x ? -1 : 1) * width / 96;
+        float limit = other_x >= 0 ? made_z(int2(other_x, p.y)) * 1.03 : 1;
+        [loop] for (int turn = 0; turn < 2; turn++) {
+            float best = 1e9;
+            int2 pick = int2(-1, -1);
+            [loop] for (int k = 0; k < 48; k++) {
+                int r = FAR[k / 6];
+                int2 c = p;
+                switch (k % 6) {
+                case 0: c.x = far_x + (far_x > p.x ? r : -r); break;
+                case 1: c.x = other_x + (far_x > p.x ? -r : r); if (other_x < 0) c.x = -1; break;
+                case 2: c.y -= r; break;
+                case 3: c.y += r; break;
+                // (What walked out of this column is a little to the near side, above or below.)
+                case 4: c += int2(aside, -r); break;
+                default: c += int2(aside, r); break;
+                }
+                if (any(c < 0) || any(c >= int2(size))) continue;
+                float cz = made_z(c);
+                if (cz < 0) continue;
+                float off = abs(cz - want) / max(want, 1e-6);
+                float score = off * 200 + float(r) * 0.5;
+                if (off < 0.15 && score < best) { best = score; pick = c; }
+            }
+            if (pick.x < 0) break;
+            float2 o = pf + moved(pick);
+            if (!in_old(o)) break;
+            float there = old_z(o);
+            // (Nearer than the near side: only what still stands where it stood.)
+            bool mover = any(abs(moved(pick) - with_head(float2(pick), made_z(pick))) > 1.5);
+            if (abs(there - made_z(pick)) < 0.15 * there && (there <= limit || !mover)) {
+                alike = o;
+                if (gone || mover) {
+                    result[p] = show(old_at(o), float3(0, 1, 1));
+                    return;
+                }
+                break;
+            }
+            // (It was there and has moved away: its old place is not to be used.)
+            gone = gone || mover;
+            want = there;
+        }
+    }
+    if (as_one && !gone) {
+        result[p] = show(old_at(q), float3(0, 0.6, 0.6));
+        return;
+    }
+    // Something else that stood still: where the cameras say it was, if what is there is as far as
+    // that.
+    [branch] if (seen && far_limit > 0 && !gone) {
+        float2 o = q;
+        float d = old_z(o);
+        [loop] for (int i = 0; i < 3; i++) {
+            o = pf + with_head(pf, d);
+            if (!in_old(o)) break;
+            float there = old_z(o);
+            if (abs(there - d) <= 0.05 * d + 1e-5) {
+                if (old_wide(o).y > far_limit) break;
+                result[p] = show(old_at(o), float3(0, 0.3, 0));
+                return;
+            }
+            d = there;
+        }
     }
     // Next to the near thing's edge in the last picture: that edge.
     [branch] if (near_z > 0) {
@@ -450,40 +571,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
-    // Something else was there: with the motion of something as far as it.
-    [branch] if (seen) {
-        static const int FAR[8] = {1, 4, 8, 16, 32, 64, 128, 256};
-        float want = old_z(q);
-        float limit = other_x >= 0 ? made_z(int2(other_x, p.y)) * 1.03 : 1;
-        [loop] for (int turn = 0; turn < 2; turn++) {
-            float best = 1e9;
-            int2 pick = int2(-1, -1);
-            [loop] for (int k = 0; k < 32; k++) {
-                int r = FAR[k >> 2];
-                int2 c = p;
-                switch (k & 3) {
-                case 0: c.x = far_x + (far_x > p.x ? r : -r); break;
-                case 1: c.x = other_x + (far_x > p.x ? -r : r); if (other_x < 0) c.x = -1; break;
-                case 2: c.y -= r; break;
-                default: c.y += r; break;
-                }
-                if (any(c < 0) || any(c >= int2(size))) continue;
-                float cz = made_z(c);
-                if (cz < 0) continue;
-                float off = abs(cz - want) / max(want, 1e-6);
-                float score = off * 200 + float(r) * 0.5;
-                if (off < 0.15 && score < best) { best = score; pick = c; }
-            }
-            if (pick.x < 0) break;
-            float2 o = pf + moved(pick);
-            if (!in_old(o)) break;
-            float there = old_z(o);
-            if (abs(there - made_z(pick)) < 0.15 * there && there <= limit) {
-                result[p] = show(old_at(o), float3(0, 1, 1));
-                return;
-            }
-            want = there;
-        }
+    if (alike.x >= 0) {
+        result[p] = show(old_at(alike), float3(0, 1, 1));
+        return;
     }
     if (behind) {
         result[p] = show(old_at(q), float3(0, 0.6, 0));

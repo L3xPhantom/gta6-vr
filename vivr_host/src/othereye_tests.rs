@@ -295,7 +295,8 @@ fn the_made_eye_sees_what_it_should() {
 /// game. `VIVR_FRAMES` is the folder with a, b (and c); beside them are written `made_b.bmp` (the
 /// other eye made from b, with a as its last picture), `made_a.bmp` (from a, with b as if it came
 /// before: right only for what stands still) and `made_c.bmp`. With `VIVR_SHOW` set the colours
-/// say where each pixel came from.
+/// say where each pixel came from. `VIVR_IPD` is the distance between the eyes they were drawn with,
+/// in metres (the simulated headset's if not given): with another one, what is near comes out torn.
 ///
 /// `cargo test --release kept_frames -- --ignored --nocapture`
 #[cfg(windows)]
@@ -343,6 +344,7 @@ fn kept_frames() {
 
     let root = std::env::var("VIVR_FRAMES").expect("VIVR_FRAMES: the folder with a and b");
     let root = Path::new(&root);
+    let eyes = std::env::var("VIVR_IPD").map_or(0.0617, |v| v.parse().expect("VIVR_IPD"));
     // SAFETY: Direct3D 12 calls on objects made here.
     unsafe {
         let mut device: Option<ID3D12Device> = None;
@@ -405,9 +407,27 @@ fn kept_frames() {
             let mut own = OtherEye::default();
             let mut made = None;
             run(&device, &queue, |list| {
-                made = own.record(&device, list, &n, Some(&t), 0.0, 0.064);
+                made = own.record(&device, list, &n, Some(&t), 0.0, eyes);
             });
             let made = made.expect("a picture");
+            // With VIVR_TIME: how long the card takes over it (the best of some, against nothing).
+            if std::env::var_os("VIVR_TIME").is_some() {
+                let mut best = [f64::MAX; 2];
+                for i in 1..=40u32 {
+                    let (mut n, mut t) = (n.clone(), t.clone());
+                    (n.stamp, t.stamp) = (8 + 2 * i, 7 + 2 * i);
+                    for (k, best) in best.iter_mut().enumerate() {
+                        let start = std::time::Instant::now();
+                        run(&device, &queue, |list| {
+                            if k == 1 {
+                                own.record(&device, list, &n, Some(&t), 0.0, eyes).unwrap();
+                            }
+                        });
+                        *best = best.min(start.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
+                println!("{now}: {:.2} ms", best[1] - best[0]);
+            }
             let mut out = download(&device, &queue, &made.tex, READABLE);
             // (BMP: a header, then blue, green, red and one more, the top row first.)
             if n.format == DXGI_FORMAT_R8G8B8A8_UNORM {
