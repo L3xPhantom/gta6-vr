@@ -173,8 +173,10 @@ unsafe extern "system" fn hook_load_library_ex_w(
         .flatten();
     if let (Some(load), Some((stamp, size))) = (load, id) {
         let game = (stamp, size) == (game::TIMESTAMP, game::SIZE_OF_IMAGE);
-        crate::guarded("the wait for the runtime's patcher", || {
-            load.ends((module as usize, size), game);
+        crate::guarded("the start of the game", || {
+            if load.ends((module as usize, size), game) {
+                crate::loadscreen::install(module as usize);
+            }
         });
     }
     if !module.is_null() && !DONE.load(Ordering::SeqCst) {
@@ -604,7 +606,7 @@ unsafe fn write_abs_jmp(at: usize, target: usize) {
 }
 
 /// A read-write-execute page within reach of a `jmp rel32` from `site`.
-fn alloc_near(site: usize) -> Option<usize> {
+pub(crate) fn alloc_near(site: usize) -> Option<usize> {
     const GRAN: usize = 0x1_0000;
     const REACH: usize = 0x7000_0000;
     let lo_limit = site.saturating_sub(REACH);

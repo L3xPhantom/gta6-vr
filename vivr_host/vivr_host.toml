@@ -178,6 +178,12 @@ left_grip = false
 # look).
 move_dir = "head"
 
+# --- Start of the game -------------------------------------------------------------------
+# (0.5.64) Keeps two faults from happening that close the game by itself now and then: one in its
+# first second, only with an output other than 3840x2160, and one about five seconds after opening.
+# false = leaves the game and the runtime alone (read at the start only).
+start_fixes = true
+
 # --- HUD panel ---------------------------------------------------------------------------
 # The host takes the game's HUD and menus out of the picture itself and shows them on a sharp
 # panel (tested on VODKA; meant for any larp). false = the HUD stays in the game picture. (0.5.53) Also
