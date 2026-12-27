@@ -620,9 +620,12 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     // (If it moved as what is behind it did, the place is sure, and a finger before a gun
                     // is a step that can be taken.)
                     float2 back_way = hole ? (crack ? moved(int2(far_x, p.y)) : far_x >= 0 ? behind_way : 1e6) : moved(p);
-                    float step = all(abs(near_way - back_way) < 1.5) ? 0.5 : 0.8;
-                    // (Past the frame's border: any part of the hand or of what it holds.)
                     float d = old_z(q);
+                    // (Nor is it far off for the hand and what it holds, that a breath moves a little.)
+                    float apart = max(abs(near_way.x - back_way.x), abs(near_way.y - back_way.y));
+                    bool held = near_z > near_plane / 1.5;
+                    float step = apart < (held && d > near_plane / 1.5 ? 12 : 1.5) ? 0.5 : 0.8;
+                    // (Past the frame's border: any part of the hand or of what it holds.)
                     if (d > max(near_plane / 1.5, far_z * 1.12) && past_border(p.x, d)) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
@@ -632,6 +635,18 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
                         }
+                    }
+                    // Its edge, softer than its depth: as this eye had it.
+                    if ((!hole || held) && old_range(q).y > max(behind_z, near_z * 0.5) && apart < 12) {
+                        result[p] = show(old_at(q), float3(1, 0.7, 0.3));
+                        return;
+                    }
+                    // What is behind, where this eye had the near thing's edge before it moved that little:
+                    // from beside it, as it moved.
+                    if (hole && held && apart > 0.75 && apart < 12 && abs(d - far_z) < 0.06 * far_z + 1e-5
+                        && old_wide(pf + back_way).y > max(far_z * 1.12, near_plane / 1.5)) {
+                        result[p] = show(old_at(q), float3(0.7, 0.5, 0.3));
+                        return;
                     }
                 }
                 // What is behind, seen through a crack of the near thing: not there.
@@ -652,11 +667,14 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(lerp(frame_at(o), frame_at(int2(hi, p.y)), t), float3(1, 1, 1));
                         return;
                     }
-                    // All still, the gun and what is behind it: this eye's own last picture is what it sees
-                    // now too. (The sight's glass has no depth: drawn from the frame it would be cut.)
+                    // All still, or nearly (a breath moves the gun), the gun and what is behind it: this eye's
+                    // own last picture is what it sees now too. (The sight's glass has no depth: drawn from
+                    // the frame it would be cut.)
                     float2 m = moved(p);
                     float2 o = pf + m;
-                    if (all(abs(near_way - m) < 0.75) && in_old(o)) {
+                    if (all(abs(near_way - m) < 6) && in_old(o) && in_old(q)) {
+                        // (Not the near thing where it was then: from beside it, as it moved.)
+                        if (old_range(o).y > near_z * 0.4 && any(abs(near_way - m) > 0.75)) o = q;
                         float d = old_z(o);
                         if (abs(d - z) < 0.04 * z + 1e-5 || (d > near_z * 0.4 && d < near_z * 1.1)) {
                             result[p] = show(old_at(o), float3(0.3, 1, 0.8));
