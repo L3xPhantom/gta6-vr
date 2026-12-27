@@ -459,6 +459,8 @@ pub(crate) struct Renderer {
     own: crate::othereye::OtherEye,
     /// The last stereo draw had its other eye made by PureDark.
     warped: bool,
+    /// (0.5.67) The last made picture was `own_other_eye`'s, not PureDark's (for the log).
+    own_made: bool,
 }
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
@@ -835,6 +837,7 @@ impl Renderer {
             afw_busy: 0,
             own: Default::default(),
             warped: false,
+            own_made: false,
         })
     }
 
@@ -1102,6 +1105,9 @@ impl Renderer {
                         self.keep.push((value, frame.tex.clone()));
                         if let Some(depth) = &frame.depth {
                             self.keep.push((value, depth.tex.clone()));
+                            if let Some(motion) = &depth.motion {
+                                self.keep.push((value, motion.clone()));
+                            }
                         }
                         if let Some(ui) = &frame.ui {
                             self.keep.push((value, ui.tex.clone()));
@@ -1319,6 +1325,15 @@ impl Renderer {
         self.warped
     }
 
+    /// (0.5.67) Who made the last picture of the other eye.
+    pub(crate) fn maker(&self) -> &'static str {
+        if self.own_made {
+            "own_other_eye"
+        } else {
+            "puredark"
+        }
+    }
+
     /// (0.5.19) PureDark AFW, in the open list after `begin`: the eye `frame` was not drawn for
     /// gets the plugin's picture as t2 (the views and state `begin` set are put back after the
     /// plugin's passes). None: not used for this frame.
@@ -1352,6 +1367,7 @@ impl Renderer {
                 stereo.afw_baseline,
             );
         }
+        let own_made = warped.is_some();
         // (While our shaders are made, the plugin goes on if it was at work, but is not started for
         // that second.)
         let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
@@ -1401,6 +1417,7 @@ impl Renderer {
             // (0.5.24) Filled and checked by the plugin's pass: shown as it is.
             own_old = old.is_some() && w.raw.is_some() && !w.checked;
             self.warped = true;
+            self.own_made = own_made;
         }
         self.list.SetGraphicsRootSignature(&self.root);
         self.list.SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);

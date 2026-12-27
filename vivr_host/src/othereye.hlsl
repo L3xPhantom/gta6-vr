@@ -314,9 +314,9 @@ float drawn_out(int s, int y) {
 
 // The first point to a side where something landed; -1: none.
 int side_of(int2 p, int dir) {
-    static const int STEPS[16] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448};
+    static const int STEPS[18] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448, 700, 950};
     int before = 0;
-    [loop] for (int i = 0; i < 16; i++) {
+    [loop] for (int i = 0; i < 18; i++) {
         int x = p.x + dir * STEPS[i];
         // (The last look is at the border.)
         bool out_of = x < 0 || x >= int(size.x);
@@ -564,8 +564,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             // had it whole, if the same thing is there. (Little by little: a shine is not in the
             // same place for both eyes, and a border between them would be seen.)
             float2 q = pf + moved(p);
-            float2 r = in_old(q) ? old_range(q) : float2(1, 0);
-            if (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z) {
+            float2 r = old_range(q);
+            if (in_old(q) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
                 result[p] = show(lerp(frame_at(p), old_at(q), slant), float3(0.5, 0.5, 0));
                 return;
             }
