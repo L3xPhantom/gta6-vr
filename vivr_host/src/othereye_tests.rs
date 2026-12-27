@@ -53,7 +53,15 @@ fn the_made_eye_sees_what_it_should() {
         c.eye = eye;
         c
     };
-    let board = |k: usize| [0.008 * k as f64, 0.0, 0.004 * k as f64];
+    // (Where the board was at time 0: a hand can go far between two pictures.)
+    let first = std::cell::Cell::new([0.0; 3]);
+    let board = |k: usize| {
+        if k == 0 {
+            first.get()
+        } else {
+            [0.008, 0.0, 0.004]
+        }
+    };
     let tan = (99f64.to_radians() * 0.5).tan();
     // What is seen at a place of the picture (0 to 1): the point, and whether it is the board's.
     let hit = |k: usize, c: &Cam, at: [f64; 2]| -> ([f64; 3], bool) {
@@ -258,7 +266,7 @@ fn the_made_eye_sees_what_it_should() {
                 println!("eye {eye}: {wrong} of {} wrong; hidden wall {hidden}, {hidden_wrong} of it wrong; {ghosts} repeated; the bar's side {side}, {side_wrong} of it wrong", W * H);
                 assert!(side > 200, "the bar's side is too small");
                 // (It is ten pixels wide here, half of them edges.)
-                if ours && old.is_some_and(|o| o.stamp == 7) {
+                if ours && first.get() == [0.0; 3] && old.is_some_and(|o| o.stamp == 7) {
                     assert!(side_wrong * 5 < side * 2, "{side_wrong} of {side}");
                 }
                 assert!(hidden > 2000, "the scene hides too little");
@@ -287,6 +295,16 @@ fn the_made_eye_sees_what_it_should() {
             assert!(hidden_wrong * 10 < hidden, "{hidden_wrong} of {hidden}");
             // None: something plausible, and no piece of the board.
             assert_eq!(judge(&fresh, None).3, 0);
+            // The board and the bar went far since the last picture, as a hand does in a hitch: no
+            // second one where they were. (By the way of the edge alone: 1028 and 912 pixels of one.)
+            for place in [[-0.09, 0.0, 0.05], [0.09, 0.0, 0.05]] {
+                first.set(place);
+                let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
+                let old = frame(0, &then, None, 7);
+                let ghosts = judge(&fresh, Some(&old)).3;
+                assert!(ghosts < 60, "{ghosts} repeated, from {place:?}");
+            }
+            first.set([0.0; 3]);
         }
     }
 }

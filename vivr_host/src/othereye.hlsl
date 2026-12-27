@@ -612,10 +612,33 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     float behind_z = max(min((far_z + near_z) * 0.5, far_z * 1.12), near_z * 0.25);
                     // The side goes away from the eye: what is not the head's turn is less there.
                     float side_z = old_z(q);
+                    float2 turn = with_head(pf, 0);
                     if (side_z > behind_z && side_z < near_z) {
-                        float2 turn = with_head(pf, 0);
                         float2 nearer = pf + turn + (near_way - turn) * (side_z / near_z);
                         if (in_old(nearer) && old_z(nearer) > behind_z) q = nearer;
+                    }
+                    // The hand went far since. Which point of its side is this, by its own distance? One of a
+                    // side that is turned away now leads to somewhere else again: that is where the thing
+                    // was, and not a part of it.
+                    [branch] if (near_z > near_plane / 1.5 && any(abs(near_way - turn) > 12)) {
+                        // (How the way changes with the distance: as for what is only carried along, or as
+                        // it is seen to beside the edge, if it turned too.)
+                        float2 slope = (near_way - turn) / near_z;
+                        float most = 0;
+                        [loop] for (int i = 0; i < 9; i++) {
+                            int2 c = e + int2(dir * (8 + 28 * (i % 3)), (i / 3 - 1) * 28);
+                            if (any(c < 0) || any(c >= int2(size))) continue;
+                            float cz = made_z(c), off = abs(cz - near_z) / near_z;
+                            if (off > 0.35 || off <= most) continue;
+                            most = off;
+                            slope = lerp((near_way - turn) / near_z, (moved(c) - near_way) / (cz - near_z), smoothstep(0.02, 0.08, off));
+                        }
+                        float2 last = q;
+                        [loop] for (int n = 0; n < 5; n++) {
+                            last = q;
+                            if (in_old(q)) q = pf + near_way + slope * (max(old_z(q), behind_z) - near_z);
+                        }
+                        if (any(abs(q - last) > 3) || !in_old(q)) near_z = -1;
                     }
                     // (If it moved as what is behind it did, the place is sure, and a finger before a gun
                     // is a step that can be taken.)
@@ -630,7 +653,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
                     }
-                    if (hole || d > behind_z) {
+                    if (near_z > 0 && (hole || d > behind_z)) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
@@ -719,7 +742,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             // same place for both eyes, and a border between them would be seen.)
             float2 q = pf + moved(p);
             float2 r = old_range(q);
-            if (in_old(q) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
+            // (Beside where the hand was, that thing's soft edge would be left as a line.)
+            float edge_z = z < near_plane / 1.5 ? old_wide(q).y : 0;
+            if (in_old(q) && edge_z < max(near_plane / 1.5, z * 1.15) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
                 result[p] = show(lerp(frame_at(p), old_at(q), slant), float3(0.5, 0.5, 0));
                 return;
             }
@@ -844,7 +869,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             if (!in_old(o)) break;
             float there = old_z(o);
             if (abs(there - d) <= 0.05 * d + 1e-5) {
-                if (old_wide(o).y > far_limit) break;
+                if (old_wide(o).y > (far_limit > near_plane / 1.5 && alike.x < 0 ? max(near_plane / 0.8, far_z * 1.15) : far_limit)) break;
                 result[p] = show(old_at(o), float3(0, 0.3, 0));
                 return;
             }
@@ -889,6 +914,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // Whatever this eye had there, if it was not the near thing itself: a little out of place is
     // better than a piece of what is beside.
     float thing = (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8;
+    // (Nor any other part of the hand and of what it holds, that went farther than it is wide.)
+    if (thing > near_plane / 1.5) thing = max(near_plane / 0.8, far_z * 1.15);
     [branch] if (seen && old_z(q) < thing) {
         // (From just beside, if the near thing's soft edge was there.)
         float2 o = q;
