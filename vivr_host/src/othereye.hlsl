@@ -706,9 +706,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         float slant = 0;
         [branch] if ((flags & 1) && abs(shift) * z > 24) {
             // (What hardly moved, whole: its shine is this eye's too, and does not come and go from one
-            // picture to the next.)
+            // picture to the next. Only where the motion says how it moved.)
             float2 m = moved(p);
-            slant = 1 - smoothstep(6, 20, max(abs(m.x), abs(m.y)));
+            slant = flags & 2 ? 1 - smoothstep(6, 20, max(abs(m.x), abs(m.y))) : 0;
             if (slant < 1) slant = max(slant, drawn_out_around(s, p.y));
             // (Little by little too where the frame's border cuts a near thing and the rest is this eye's.)
             slant = max(slant, 1 - float(shift > 0 ? s : width - 1 - s) / 48);
