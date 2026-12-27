@@ -30,7 +30,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 - In a car the pistol is seen in your left hand again (0.9.192): it was being drawn on your back.
 - In a car the pistol sits in the left hand as it does in the right one on foot, and the shot goes where its barrel points (0.9.193).
-- In a car the pistol stays in the hand when you let go of the grip (0.9.193). It goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for 20 seconds. `veh_gun_stays = false` in `vivr.toml` puts it away as soon as you let go, as before.
+- In a car the pistol stays in the hand when you let go of the grip (0.9.193). It goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for some 15 to 20 seconds. `veh_gun_stays = false` in `vivr.toml` puts it away as soon as you let go, as before.
 - With the left hand raised to aim, its grip no longer takes the steering wheel (0.9.193).
 - A magazine is taken only by closing the left grip at your belt, and it is dropped if you open your hand on the way (0.9.194). Before, an arm that hung down and came up to the gun brought one, even after a single shot.
 - B goes back in the big map even when the game doesn't say that the map is open (0.9.194). Before, it could be taken for bullet time there.

@@ -171,7 +171,7 @@ menu > Controllers > "Weapon wheel in 3D".
 - Left stick drives (forward = accelerate, back = brake/reverse), right trigger = handbrake.
 - **Press the left grip** to draw your pistol. It stays in the left hand when you let go: point with it
   and shoot with the **left trigger**. It goes away when that hand takes the wheel, when you let go of the
-  grip with the hand down in your lap, or after 20 seconds without using it (`veh_gun_stays = false` in
+  grip with the hand down in your lap, or after some 15 to 20 seconds without using it (`veh_gun_stays = false` in
   `vivr.toml`: as soon as you let go). While you hold the grip the right stick drives too.
 - Getting in and out works as usual (the game's button for it).
 - **Steer by hand:** put your hands where the wheel is and close the grips. Turn them as you would turn
