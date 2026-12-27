@@ -28,6 +28,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 **Fixed**
 
+- In a car the pistol is seen in your left hand again (0.9.192): it was being drawn on your back.
 - **Magazines** stay in place in the hand, also after reloading several times in a row.
 - **Long guns**: the hands hold them from outside, without the fingers going into the gun.
 - **Big map**: the pause menu shows the whole map, not only its icons.

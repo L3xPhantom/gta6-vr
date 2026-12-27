@@ -5058,8 +5058,13 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         }
         wrote = true;
     }
-    // The long gun carried in the left hand goes on the back (offhand.rs).
-    if wrote && rig.arms[0].ok != 0 && rig.arms[1].ok != 0 {
+    // The long gun carried in the left hand goes on the back (offhand.rs); not in a vehicle, where
+    // the left hand is the one that shoots (0.9.192: its pistol was drawn there, out of sight).
+    let shoots = GUN_HAND.load(Ordering::Relaxed) == 0;
+    if shoots {
+        crate::offhand::leave();
+    }
+    if !shoots && wrote && rig.arms[0].ok != 0 && rig.arms[1].ok != 0 {
         let (l, r) = (&rig.arms[0], &rig.arms[1]);
         if [l.upper, r.upper].iter().all(|i| u32::from(*i) < n) {
             // The spine's way up: from the middle of the back to the shoulders' own height.
