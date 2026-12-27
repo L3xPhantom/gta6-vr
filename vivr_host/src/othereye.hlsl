@@ -353,15 +353,19 @@ void keep_cs(uint3 id : SV_DispatchThreadID) {
         out_kept[id.xy] = float4(old_at(p), old_z(p));
         return;
     }
-    float4 got = -1;
+    float4 got = -1, last = -1;
     [branch] if (flags & 8) {
         float z = 0;
-        [loop] for (int k = 0; k < 4; k++) {
+        [loop] for (int k = 0; k < 5; k++) {
             float2 o = p + between(p, z, kept_right, kept_up, kept_back);
-            if (any(o < -0.5) || any(o > float2(size) - 0.5)) { got = -1; break; }
-            got = kept_there(kept_old, o);
-            if (got.a < 0 || abs(got.a - z) <= 0.02 * z + 1e-6) break;
-            z = got.a;
+            if (any(o < -0.5) || any(o > float2(size) - 0.5)) break;
+            float4 was = kept_there(kept_old, o);
+            if (was.a < 0) break;
+            if (abs(was.a - z) <= 0.02 * z + 1e-6) { got = was; break; }
+            // (At an edge it goes from one thing to the other and back: the nearer one, then.)
+            if (k == 4) got = was.a > last.a ? was : last;
+            last = was;
+            z = was.a;
         }
     }
     out_kept[id.xy] = got;
@@ -575,14 +579,17 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 float from = other_z * 1.1, to = max(other_z * 0.45, far_z * 1.05 + 1e-5);
                 int steps = clamp(int(length(slope) * (from - to) * 0.5), 4, 32);
                 float by = (from - to) / float(steps);
-                [loop] for (int i = 0; i <= steps; i++) {
+                float2 found = -1;
+                [loop] for (int i = 0; i <= steps && found.x < 0; i++) {
                     float d = from - by * i;
                     float2 o = pf + turn + slope * d;
-                    if (!in_old(o) || abs(old_z(o) - d) > max(by, 0.015 * d)) continue;
-                    d = old_z(o);
-                    o = pf + turn + slope * d;
-                    if (!in_old(o) || abs(old_z(o) - d) > 0.03 * d || !could_be(p, d)) continue;
-                    result[p] = show(old_at(o), float3(1, 0.6, 0.8));
+                    float there = old_z(o);
+                    if (!in_old(o) || abs(there - d) > max(by, 0.015 * d)) continue;
+                    o = pf + turn + slope * there;
+                    if (in_old(o) && abs(old_z(o) - there) <= 0.03 * there && could_be(p, there)) found = o;
+                }
+                [branch] if (found.x >= 0) {
+                    result[p] = show(old_at(found), float3(0.6, 0, 1));
                     return;
                 }
             }
@@ -998,8 +1005,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     }
     // What this eye saw there before the hand came. (Kept by the cameras: not the inside of a car that
     // goes along with them.)
-    // (Between two parts of the hand, or at the picture's border, nothing beside says it.)
-    bool stood = far_x < 0 || far_z > near_plane / 1.5
+    // (Between two parts of the hand nothing beside says it.)
+    bool stood = far_z > near_plane / 1.5
                  || all(abs(behind_way - with_head(float2(far_x, p.y), far_z)) < 1.5);
     [branch] if ((flags & 16) && !left && stood) {
         float z = far_z;
@@ -1010,7 +1017,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             if (was.a < 0) break;
             if (abs(was.a - z) <= 0.05 * z + 1e-5) {
                 if (!could_be(p, was.a)) break;
-                result[p] = show(was.rgb, float3(1, 1, 1));
+                result[p] = show(was.rgb, float3(0, 0, 1));
                 return;
             }
             z = was.a;

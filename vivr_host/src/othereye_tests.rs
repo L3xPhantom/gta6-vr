@@ -208,6 +208,8 @@ fn the_made_eye_sees_what_it_should() {
                 aspect: 0.0,
             }
         };
+        // (One for all: the shaders take seconds. `rest` leaves nothing of the one before.)
+        let own = std::cell::RefCell::new(OtherEye::now(&device));
         // Both ways: the left eye's frame for the right eye, and the right one's for the left.
         for eye in [1u32, 2] {
             let (now, then, want) = (eye_at(1, eye), eye_at(0, 3 - eye), eye_at(1, 3 - eye));
@@ -220,7 +222,8 @@ fn the_made_eye_sees_what_it_should() {
                                fresh: &Frame,
                                old: Option<&Frame>| {
                 let ours = fresh.depth.as_ref().unwrap().jitter[0] == JITTER[1][0] as f32;
-                let mut own = OtherEye::now(&device);
+                let mut own = own.borrow_mut();
+                own.rest();
                 if let Some((fresh, old)) = before {
                     run(&device, &queue, |list| {
                         own.record(&device, list, fresh, Some(old), 0.0, IPD as f32)

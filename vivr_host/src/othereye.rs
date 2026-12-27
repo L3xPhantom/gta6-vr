@@ -9,7 +9,7 @@
 //!
 //! What this has against the add-on: the holes beside near things are not filled with repeated
 //! pieces of them, soft edges go with their own thing, and there is no closed file to download.
-//! The work is in `othereye.hlsl`, five compute passes, and one before them (0.5.86) that keeps
+//! The work is in `othereye.hlsl`, five compute passes, and one before them (0.5.87) that keeps
 //! what each eye saw behind the hands: a hand that goes far from one picture to the next uncovers
 //! what neither the frame nor the last picture shows.
 //!
@@ -96,6 +96,8 @@ struct Gpu {
     device: ID3D12Device,
     root: ID3D12RootSignature,
     passes: Vec<ID3D12PipelineState>,
+    /// How long each took, in ms: compiled, and made by the driver.
+    took: Vec<(u32, u32)>,
     heap: ID3D12DescriptorHeap,
     increment: usize,
     ours: Vec<ID3D12Resource>,
@@ -171,8 +173,12 @@ impl OtherEye {
                         let start = std::time::Instant::now();
                         // SAFETY: plain calls on a live device, which any thread may use.
                         let made = unsafe { Gpu::new(device) };
-                        if made.is_ok() {
-                            log!("own_other_eye: ready in {} ms", start.elapsed().as_millis());
+                        if let Ok(gpu) = &made {
+                            log!(
+                                "own_other_eye: ready in {} ms (each pass, compiled and made: {:?})",
+                                start.elapsed().as_millis(),
+                                gpu.took
+                            );
                         }
                         let _ = send.send(made);
                     });
@@ -194,8 +200,20 @@ impl OtherEye {
     /// (Tests: the shaders at once.)
     #[cfg(test)]
     pub(crate) unsafe fn now(device: &ID3D12Device) -> OtherEye {
+        let start = std::time::Instant::now();
+        let gpu = Gpu::new(device.clone()).expect("the shaders");
+        // (Not `println`: seen in a run that passes too.)
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            format!(
+                "own_other_eye: ready in {} ms, {:?}\n",
+                start.elapsed().as_millis(),
+                gpu.took
+            )
+            .as_bytes(),
+        );
         OtherEye {
-            gpu: Some(Gpu::new(device.clone()).expect("the shaders")),
+            gpu: Some(gpu),
             ..Default::default()
         }
     }
@@ -476,10 +494,12 @@ impl Gpu {
             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
         };
         let root = render::serialize_root(&device, &desc)?;
-        let pass = |i: usize| -> Result<ID3D12PipelineState, String> {
+        let pass = |i: usize| -> Result<(ID3D12PipelineState, (u32, u32)), String> {
             let (entry, before) = PASSES[i];
+            let start = std::time::Instant::now();
             let code = render::compile(&format!("{before}{SHADER}"), entry, s!("cs_5_0"))?;
-            device
+            let compiled = start.elapsed().as_millis() as u32;
+            let pso = device
                 .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     // SAFETY: a copy of the pointer without a reference of its own, never dropped.
                     pRootSignature: ManuallyDrop::new(std::mem::transmute_copy(&root)),
@@ -489,10 +509,12 @@ impl Gpu {
                     },
                     ..Default::default()
                 })
-                .map_err(e("CreateComputePipelineState (own_other_eye)"))
+                .map_err(e("CreateComputePipelineState (own_other_eye)"))?;
+            let all = start.elapsed().as_millis() as u32;
+            Ok((pso, (compiled, all - compiled)))
         };
         // (All at once: one after the other they take several seconds.)
-        let passes = std::thread::scope(|all| {
+        let (passes, took) = std::thread::scope(|all| {
             let pass = &pass;
             let coming: Vec<_> = (0..PASSES.len())
                 .map(|i| all.spawn(move || pass(i)))
@@ -501,7 +523,7 @@ impl Gpu {
                 one.join()
                     .unwrap_or_else(|_| Err("a shader's thread failed".into()))
             });
-            made.collect::<Result<Vec<_>, String>>()
+            made.collect::<Result<(Vec<_>, Vec<_>), String>>()
         })?;
         let heap: ID3D12DescriptorHeap = device
             .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -518,6 +540,7 @@ impl Gpu {
             device,
             root,
             passes,
+            took,
             heap,
             increment,
             ours: Vec::new(),
