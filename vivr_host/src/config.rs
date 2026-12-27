@@ -190,7 +190,7 @@ pub(crate) struct Config {
     /// (0.5.14) Without larp's patch: this DLL takes the HUD itself (`titleui`), on any
     /// larp-based runtime (VODKA...). false = off (the HUD stays in the picture).
     pub ui_capture: bool,
-    /// (0.5.61, 0.5.64) Two faults of the runtime and of the game that close it now and then as it
+    /// (0.5.61, 0.5.70) Two faults of the runtime and of the game that close it now and then as it
     /// starts are kept from happening (`patcher.rs`, `loadscreen.rs`). Read at the start.
     pub start_fixes: bool,
     /// The panel: metres in front of the head, its width in metres, metres up (negative: down)
@@ -706,7 +706,7 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.60): dlss_per_eye={}", c.dlss_per_eye);
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
-    crate::log!("settings (0.5.64): start_fixes={}", c.start_fixes);
+    crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
 }
 
