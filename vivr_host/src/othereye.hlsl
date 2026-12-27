@@ -705,7 +705,11 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // (Only what is so near that it can be.)
         float slant = 0;
         [branch] if ((flags & 1) && abs(shift) * z > 24) {
-            slant = drawn_out_around(s, p.y);
+            // (What hardly moved, whole: its shine is this eye's too, and does not come and go from one
+            // picture to the next.)
+            float2 m = moved(p);
+            slant = 1 - smoothstep(6, 20, max(abs(m.x), abs(m.y)));
+            if (slant < 1) slant = max(slant, drawn_out_around(s, p.y));
             // (Little by little too where the frame's border cuts a near thing and the rest is this eye's.)
             slant = max(slant, 1 - float(shift > 0 ? s : width - 1 - s) / 48);
         }
