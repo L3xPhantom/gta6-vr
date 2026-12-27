@@ -33,10 +33,10 @@ fn the_made_eye_sees_what_it_should() {
     const RH: usize = 280;
     const IPD: f64 = 0.063;
     const BAR: f64 = 0.004;
-    const JITTER: [[f64; 2]; 3] = [[0.31, -0.22], [-0.37, 0.18], [0.31, -0.22]];
+    const JITTER: [[f64; 2]; 2] = [[0.31, -0.22], [-0.37, 0.18]];
 
     // Time 0: the made eye's own last picture; time 1: the frame, of the other eye, and what is
-    // to be made. (2: a last picture from longer ago, the board and the bar somewhere else.)
+    // to be made.
     let eye_at = |k: usize, eye: u32| -> Cam {
         let t = k as f64;
         let side = if eye == 1 { -IPD / 2.0 } else { IPD / 2.0 };
@@ -53,10 +53,7 @@ fn the_made_eye_sees_what_it_should() {
         c.eye = eye;
         c
     };
-    let board = |k: usize| match k {
-        2 => [-0.09, 0.0, 0.05],
-        _ => [0.008 * k as f64, 0.0, 0.004 * k as f64],
-    };
+    let board = |k: usize| [0.008 * k as f64, 0.0, 0.004 * k as f64];
     let tan = (99f64.to_radians() * 0.5).tan();
     // What is seen at a place of the picture (0 to 1): the point, and whether it is the board's.
     let hit = |k: usize, c: &Cam, at: [f64; 2]| -> ([f64; 3], bool) {
@@ -208,7 +205,6 @@ fn the_made_eye_sees_what_it_should() {
             let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
             let old = frame(0, &then, None, 7);
             let older = frame(0, &then, None, 5);
-            let elsewhere = frame(2, &then, None, 5);
             let truth = picture(1, &want);
             let judge = |fresh: &Frame, old: Option<&Frame>| {
                 let ours = fresh.depth.as_ref().unwrap().jitter[0] == JITTER[1][0] as f32;
@@ -289,11 +285,6 @@ fn the_made_eye_sees_what_it_should() {
             let (_, _, hidden_wrong, ghosts) = judge(&fresh, Some(&older));
             assert_eq!(ghosts, 0);
             assert!(hidden_wrong * 10 < hidden, "{hidden_wrong} of {hidden}");
-            // The hand moved far since, and no motion says so: it is found, and not repeated.
-            let (wrong, .., ghosts) = judge(&fresh, Some(&elsewhere));
-            // (Not looked for, 3000 pixels of the board are seen twice by one of the eyes.)
-            assert!(ghosts < 100, "{ghosts} repeated");
-            assert!(wrong * 50 < W * H, "{wrong} pixels wrong");
             // None: something plausible, and no piece of the board.
             assert_eq!(judge(&fresh, None).3, 0);
         }

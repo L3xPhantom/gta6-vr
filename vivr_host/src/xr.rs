@@ -2995,12 +2995,6 @@ impl<'a> Session<'a> {
                     crate::afw::REUSED.load(Ordering::Relaxed),
                     crate::afw::REFUSED.load(Ordering::Relaxed)
                 );
-                if cfg.own_other_eye {
-                    log!(
-                        "stats: own_other_eye: {} so far made after a missed frame (the hand's way looked for)",
-                        crate::othereye::MISSED.load(Ordering::Relaxed)
-                    );
-                }
             }
             if let Some((composites, left_out)) = larpui::counters() {
                 log!(
