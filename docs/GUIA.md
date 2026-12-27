@@ -43,6 +43,7 @@ En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y despué
 
 - Caminas hacia donde miras. De lado y hacia atrás andas sin girarte.
 - El giro puede ser suave o a saltos: menú VR > **Controllers** > **Turn**.
+- **Media vuelta:** tira del stick derecho hacia atrás y miras justo a tu espalda. Se apaga en menú VR > **Controllers** > **Look back**.
 - **B** es el tiempo bala. Ningún botón te agacha: agáchate de verdad.
 - **Cruceta:** se inclina el mismo stick derecho que aprietas. Con el izquierdo sigues andando.
 - **Marcadores:** con el stick derecho apretado, un toque hacia abajo enseña el radar. Mantenido hacia abajo salen los marcadores del juego sobre el mundo: mira uno para ver sus datos, fija el destino con el gatillo derecho o ábrelo en el mapa con el botón de menú.
@@ -103,11 +104,28 @@ Pon la mano vacía en la puerta, cierra el agarre cuando vibre el mando y tira o
 - **Volante con las manos:** pon las manos donde está el volante y cierra los agarres. Gíralas como si giraras el volante. Con una basta, y puedes ir cambiando de mano: mientras una lo sujete, el volante sigue girado. Al soltarlo con las dos vuelves a girar con el stick izquierdo. Se apaga en menú VR > **Controllers** > **Steer by hand**.
 - **El agarre izquierdo** coge el volante si esa mano está en el volante, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla o levantada para apuntar. La pistola se queda en la mano al soltar el agarre, y se guarda cuando esa mano coge el volante, si sueltas el agarre con la mano en el regazo o tras unos 15 a 20 segundos sin usarla (`veh_gun_stays = false` en `vivr.toml`: nada más soltar). Con esa mano en el volante, su gatillo no dispara. Si quieres el agarre izquierdo solo para la pistola: menú VR > **Controllers** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
 - Con una mano en el volante el stick es para acelerar y frenar; solo gira si lo empujas bien hacia un lado.
+- **Mirar atrás:** mantén el stick derecho hacia atrás y ves lo que tienes detrás; al soltarlo vuelves a mirar al frente. Con el agarre izquierdo cerrado en la pistola no, porque entonces ese stick conduce.
 - **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante.
+
+Los demás botones, en cualquier vehículo de tierra o agua:
+
+| Botón | Qué hace |
+|---|---|
+| Y | Bajar |
+| A | Freno de mano, como el gatillo derecho |
+| B | Luces; mantenido, agacharse |
+| X | Golpear |
+| Apretar el stick izquierdo | Bocina, o nitro si lo lleva |
+| Stick derecho apretado e inclinado a la izquierda o a la derecha | Intermitentes |
+| Lo mismo, mantenido a la izquierda | Menú del vehículo |
+| Lo mismo, mantenido a la derecha | Menú de compañeros |
+| Stick derecho apretado e inclinado hacia abajo | Un toque, el radar; mantenido, los marcadores |
 
 ## En el aire
 
 <img src="guide/es/aircraft.svg" alt="Qué hacen los mandos en avión o helicóptero" width="900">
+
+**Tren de aterrizaje:** aprieta el stick izquierdo. **Mirar atrás:** mantén el stick derecho hacia atrás.
 
 **Disparar** solo se puede desde aeronaves armadas, y empiezan sin arma elegida. Aprieta el stick derecho, cierra el agarre izquierdo, señala un arma con el stick derecho y abre la mano. Se dispara con el agarre derecho.
 
@@ -146,7 +164,7 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Recenter | Recentrar la vista, como Num 5 |
 | Picture | Campo de visión, tamaño de imagen, 3D y pantalla plana |
 | HUD | Panel del HUD, radar en la muñeca, ocultar la cruz de apuntar y brillo |
-| Controllers | Vibración, zona muerta, tipo de giro, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
+| Controllers | Vibración, zona muerta, tipo de giro, mirar atrás, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
 | Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y anillos de ayuda |
 | Body | Calibrar, altura, largo de brazos y jugar sentado |
 | Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso y balas rectas |

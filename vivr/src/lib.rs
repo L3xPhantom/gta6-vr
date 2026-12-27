@@ -91,6 +91,7 @@ mod head;
 mod holster;
 mod kick;
 mod lead;
+mod lookback;
 mod magazine;
 mod memok;
 mod offhand;
@@ -661,6 +662,11 @@ impl HandsLink {
     /// The right controller's stick, sideways (-1 left to 1 right), if the host publishes it
     /// (0.4.3 or later) and the hands are fresh.
     fn right_stick(&mut self, now: u64) -> Option<f32> {
+        self.right_stick_both(now).map(|[x, _]| x)
+    }
+
+    /// The same stick both ways: x to the right, y ahead.
+    fn right_stick_both(&mut self, now: u64) -> Option<[f32; 2]> {
         self.try_open(now);
         if self.base == 0 || self.rd32(0) != HANDS_MAGIC {
             return None;
@@ -672,7 +678,7 @@ impl HandsLink {
             }
             core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
             let flags = self.rd32(12);
-            let x = f32::from_bits(self.rd32(112));
+            let at = [112, 116].map(|o| f32::from_bits(self.rd32(o)));
             core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
             if self.rd32(8) != s1 {
                 continue;
@@ -684,7 +690,8 @@ impl HandsLink {
             if now.saturating_sub(self.last_change_ms) > STALE_MS {
                 return None;
             }
-            return (flags & HANDS_STICK != 0 && x.is_finite()).then_some(x.clamp(-1.0, 1.0));
+            return (flags & HANDS_STICK != 0 && at.iter().all(|v| v.is_finite()))
+                .then_some(at.map(|v| v.clamp(-1.0, 1.0)));
         }
         None
     }
@@ -2548,6 +2555,11 @@ struct Frame {
     car_off: f32,
     prev_head_yaw: Option<f32>,
     aligning_since: u64,
+    /// 0.9.197 (lookback.rs): the right stick pulled back; the picture is turned to what is behind
+    /// the vehicle now; and when the player last turned round on foot (us, 0 never).
+    pull: lookback::Pull,
+    back: bool,
+    round_us: u64,
     prev_gp: Option<f32>,
     car_turn_us: u64,
     /// 0.9.146 (`aim_hold`): a trigger held at the last call, when one last went down (us; 0
@@ -2790,6 +2802,9 @@ impl Frame {
             car_off: 0.0,
             prev_head_yaw: None,
             aligning_since: 0,
+            pull: lookback::Pull::NEW,
+            back: false,
+            round_us: 0,
             prev_gp: None,
             car_turn_us: 0,
             aim_trig: false,
@@ -3469,6 +3484,22 @@ impl Frame {
         let larpvr = cfg.larpvr_view && self.larp_adds;
         let center_yaw = self.center_yaw;
         let flies = self.ride == ride::Ride::Flying;
+        // The right stick pulled back (lookback.rs): behind the vehicle while it is held, or the
+        // player turned round on foot.
+        let stick = self
+            .may_look_back(
+                now_us,
+                head.is_some() && pose.is_some(),
+                veh_frame.is_some(),
+            )
+            .then(|| self.hands.right_stick_both(now_us / 1000))
+            .flatten();
+        let (held, pulled) = self.pull.step(stick);
+        let back = held && veh_frame.is_some();
+        if back && !self.back {
+            self.car_say(String::from("looking back (right stick)"));
+        }
+        self.back = back;
         let make = |off: f32| {
             let vf = veh_frame.map(|b| {
                 if flies {
@@ -3478,7 +3509,15 @@ impl Frame {
                 }
             });
             let by = body_yaw + off;
-            let rot = match (head, vf) {
+            // Only the picture looks back: the hands and the body go by `vf`.
+            let seen = vf.map(|b| {
+                if back {
+                    car::turn_in_frame(b, core::f32::consts::PI)
+                } else {
+                    b
+                }
+            });
+            let rot = match (head, seen) {
                 // larp-vr adds the head's turn to whatever camera is drawn.
                 (Some(_), Some(b)) if larpvr => rotation_of(b),
                 (Some(_), None) if larpvr => Rotation {
@@ -3518,6 +3557,15 @@ impl Frame {
                 self.prev_gp = vf.is_none().then_some(body_yaw);
             }
         }
+        if pulled && vf.is_none() {
+            // Turned round: half a turn of the view at once, and the game's camera turned under it.
+            self.car_off = wrap_angle(self.car_off + core::f32::consts::PI);
+            (vf, by, rot) = make(self.car_off);
+            self.aligning_since = now_us.max(1);
+            self.prev_gp = Some(body_yaw);
+            self.round_us = now_us.max(1);
+            self.car_say(String::from("turned round on foot (right stick)"));
+        }
         // On foot after getting out: the game's camera turned (its right stick) towards the view.
         if self.aligning_since != 0 {
             if vf.is_some()
@@ -3556,7 +3604,12 @@ impl Frame {
             veh_frame.map_or((body_yaw, body_pitch), |b| (car::heading(b), 0.0));
         let turned = rot.pitch.is_finite() && rot.yaw.is_finite() && rot.roll.is_finite();
         if turned {
-            self.view_yaw = Some(rot.yaw);
+            // Where the player faces: a look back from the seat is not a turn.
+            self.view_yaw = Some(if back {
+                wrap_angle(rot.yaw + core::f32::consts::PI)
+            } else {
+                rot.yaw
+            });
             self.larp_set_yaw = Some(rot.yaw);
             if let Err(Error::EntityGone) = cam.set_rotation(rot) {
                 // Destroyed under us (a load, another script): stop until the timer makes a new one.
@@ -4663,6 +4716,45 @@ impl Frame {
         car::cockpit(b, self.config.veh_tilt, self.ride == ride::Ride::Flying)
     }
 
+    /// The frame the picture is drawn from in a vehicle: `veh_frame`, turned to what is behind
+    /// while the player looks back.
+    fn seen_frame(&self) -> Option<[Vec3; 3]> {
+        self.veh_frame.map(|b| {
+            if self.back {
+                car::turn_in_frame(b, core::f32::consts::PI)
+            } else {
+                b
+            }
+        })
+    }
+
+    /// Whether a pull of the right stick is a look back now: with the headset, and nothing else
+    /// that the stick is for.
+    fn may_look_back(&self, now_us: u64, headset: bool, seated: bool) -> bool {
+        let Some(t) = self.target else {
+            return false;
+        };
+        lookback::on()
+            && headset
+            && !self.config.larpvr_view
+            && self.wheel == wheel::Phase::Off
+            && !vrmenu::is_open()
+            && !phone::out(now_us)
+            && if seated {
+                // With the left grip closed on the gun the right stick drives (host, padmap.rs).
+                !t.on_foot
+                    && (ride::flying(now_us)
+                        || self.hands.grip(0).is_none_or(|g| g < lookback::LEFT_OPEN))
+            } else {
+                t.on_foot
+                    && self.aligning_since == 0
+                    && self.chute_heading.is_none()
+                    && self.scope_view.is_none()
+                    && !pedask::ROAMING.no(now_us)
+                    && !pedask::LADDER.yes(now_us)
+            }
+    }
+
     /// Getting in or out: from where the camera is attached to the eye point that follows the
     /// head bone (world axes; nothing when not following).
     fn follow_world(&self, t: Target) -> Vec3 {
@@ -4697,11 +4789,21 @@ impl Frame {
             let raw = [p.pos[0] - r0[0], p.pos[1] - r0[1], p.pos[2] - r0[2]];
             let cab = car::clamp_cabin(turn(-self.center_yaw, xr_to_game(raw)));
             self.car_lean = cab;
-            world = world + car::in_frame(b, cab);
+            // Looking back, the picture moves as the headset does there.
+            world = world + car::in_frame(self.seen_frame().unwrap_or(b), cab);
             // 0.9.177: on a motorbike or a bicycle the body's lean is the stick's ahead and back.
             if self.ride == ride::Ride::Bike && ride::lean_on() && !vrmenu::is_open() {
                 let push = ride::lean_push(cab.y);
                 self.game.step = (push != 0.0).then(|| roomstep::to_xinput([0.0, push]));
+            }
+        }
+        if let Some(b) = self.veh_frame.filter(|_| self.back && t.cabin) {
+            let veh = self.ride_veh;
+            if viper_rt::engine::plausible(veh) {
+                // SAFETY: the vehicle the game gave as the player's on this call (`cockpit_frame`).
+                let from =
+                    unsafe { viper_rt::engine::position(t.ped) - viper_rt::engine::position(veh) };
+                world = world + b[0] * lookback::to_middle(from.dot(b[0]));
             }
         }
         // (Not with the weapon wheel open: the game's camera is not ours then.)
@@ -4853,7 +4955,7 @@ impl Frame {
             self.eye_shift = Vec3::new(0.0, 0.0, 0.0);
             match rot {
                 Some(r) => {
-                    let (rel, pitch) = match self.veh_frame {
+                    let (rel, pitch) = match self.seen_frame() {
                         Some(b) => {
                             let (y, p) = car::turn_in(b, r);
                             (wrap_angle(y + self.car_off), p)
@@ -5254,7 +5356,12 @@ impl Frame {
             speed,
             dt,
             cfg.turn_angle.to_radians(),
-            cfg.turn_speed.to_radians(),
+            // Behind a view turned round the body comes at once, or the arms would reach back.
+            if self.round_us != 0 && now_us.saturating_sub(self.round_us) < lookback::BODY_US {
+                lookback::BODY_RATE
+            } else {
+                cfg.turn_speed.to_radians()
+            },
         );
         self.turning = turning;
         let Some(step) = step.filter(|s| s.is_finite()) else {
@@ -6202,6 +6309,7 @@ fn register(m: &mut Mod) {
     lead::set_seated(bool_setting(m, "seated", false));
     fingers::set_gun_poses(bool_setting(m, "gun_fingers", true));
     wheel::set_on(bool_setting(m, "wheel_3d", true));
+    lookback::set_on(bool_setting(m, "look_back", true));
     stock::set_level(f32_setting(
         m,
         "virtual_stock",
