@@ -3539,7 +3539,9 @@ impl Frame {
             .then(|| self.hands.right_stick_both(now_us / 1000))
             .flatten();
         let (held, pulled) = self.pull.step(stick);
-        let back = held && veh_frame.is_some();
+        // (Getting out, or to another seat, the view is ahead again: the body moves out through where
+        // the picture is from, and the open neck was in view.)
+        let back = held && veh_frame.is_some() && !self.car.following(now_us);
         if back && !self.back {
             self.car_say(String::from("looking back (right stick)"));
         }
