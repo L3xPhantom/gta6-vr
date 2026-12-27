@@ -425,9 +425,26 @@ impl Gpu {
             Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
         };
         let root = render::serialize_root(&device, &desc)?;
+        // (They take seconds: the ones for a missed frame beside the others.)
+        let compile = |of: std::ops::Range<usize>| -> Result<Vec<_>, String> {
+            of.map(|i| {
+                let (entry, before) = PASSES[i];
+                render::compile(&format!("{before}{SHADER}"), entry, s!("cs_5_0"))
+            })
+            .collect()
+        };
+        let codes = std::thread::scope(|scope| {
+            let after_missed = scope.spawn(|| compile(5..PASSES.len()));
+            let mut codes = compile(0..5)?;
+            codes.extend(
+                after_missed
+                    .join()
+                    .map_err(|_| "a shader's compiler gave up".to_string())??,
+            );
+            Ok::<_, String>(codes)
+        })?;
         let mut passes = Vec::new();
-        for (entry, before) in PASSES {
-            let code = render::compile(&format!("{before}{SHADER}"), entry, s!("cs_5_0"))?;
+        for code in codes {
             let pso: ID3D12PipelineState = device
                 .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     // SAFETY: a copy of the pointer without a reference of its own, never dropped.

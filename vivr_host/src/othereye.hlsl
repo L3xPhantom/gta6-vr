@@ -261,15 +261,30 @@ float old_z_of(uint i, float2 by) {
 }
 
 // How badly a way explains one point: 0 to 1; below 0: neither picture has the hand there. `steep`: how
-// little the depth may differ.
-float mismatch(uint i, float2 by, float steep) {
+// little the depth may differ, once what was `then` times as near is taken as far as now.
+float mismatch(uint i, float2 by, float steep, float then) {
     float a = seen_z[i];
     if (a < 0) return -1; // (a hole: not known)
     float b = old_z_of(i, by);
     if (b < 0) return a > HELD ? 0.5 : -1; // (past the border: not known either)
     if (a <= HELD && b <= HELD) return -1;
     if (a <= HELD || b <= HELD) return 1;
+    b /= then;
     return min(1, steep * abs(a - b) / max(a, b));
+}
+
+// How many times as near it all was then, if a way is right: the hand comes and goes, too.
+float nearer_then(float2 by) {
+    float sum = 0, count = 0;
+    [loop] for (uint k = 0; k < SAMPLES; k++) {
+        float now = seen_z[k];
+        if (now <= HELD) continue;
+        float was = old_z_of(k, by);
+        if (was <= HELD || abs(now - was) > 0.25 * now) continue;
+        sum += was / now;
+        count++;
+    }
+    return count > 0 ? sum / count : 1;
 }
 
 // (In pixels of a picture 2160 high: as far as 640 to a side and 384 up or down, then within 48.)
@@ -290,19 +305,21 @@ void hand_cs(uint i : SV_GroupIndex) {
     if (i < 1000) {
         float2 by = coarse_way(i);
         float sum = 0;
-        [loop] for (uint k = 0; k < SAMPLES; k += (k % GRID.x) + 2 >= GRID.x ? GRID.x + 2 : 2) sum += max(0, mismatch(k, by, 6));
+        [loop] for (uint k = 0; k < SAMPLES; k += (k % GRID.x) + 2 >= GRID.x ? GRID.x + 2 : 2) sum += max(0, mismatch(k, by, 6, 1));
         InterlockedMin(coarse_best, (uint(min(sum * 64 + length(by) * 100 / size.y, 4000000.0)) << 10) | i);
     }
     GroupMemoryBarrierWithGroupSync();
     float2 from = coarse_way(coarse_best & 1023);
     {
         float2 by = from + fine_way(i);
+        float then = nearer_then(by);
         float sum = 0;
-        [loop] for (uint k = 0; k < SAMPLES; k++) sum += max(0, mismatch(k, by, 30));
+        [loop] for (uint k = 0; k < SAMPLES; k++) sum += max(0, mismatch(k, by, 30, then));
         InterlockedMin(fine_best, (uint(min(sum * 64 + length(by) * 100 / size.y, 4000000.0)) << 10) | i);
     }
     GroupMemoryBarrierWithGroupSync();
     float2 found = from + fine_way(fine_best & 1023);
+    float then = nearer_then(found);
     if (i == 0) out_landed[uint2(0, size.y)] = (uint(int(round(found.x)) + 32768) << 16) | uint(int(round(found.y)) + 32768);
     if (i < TILES.x * TILES.y) {
         // (Of what is held in and around the tile now: how much was not there.)
@@ -312,7 +329,7 @@ void hand_cs(uint i : SV_GroupIndex) {
             int2 c = first + int2(k % 15, k / 15);
             if (any(c < 0) || any(c >= int2(GRID))) continue;
             uint n = uint(c.y) * GRID.x + uint(c.x);
-            float m = mismatch(n, found, 6);
+            float m = mismatch(n, found, 6, then);
             if (m < 0 || seen_z[n] <= HELD) continue;
             count++;
             // (Something nearer then: the made eye sees more of a near thing's side than the frame shows.)
