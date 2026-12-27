@@ -424,6 +424,7 @@ static const bool hole = true;
 #else
 static const bool hole = false;
 #endif
+// (No [branch] on an `if` that this settles: that compiler gives it to the ones inside, twice then.)
 
 [numthreads(8, 8, 1)]
 void fill_cs(uint3 id : SV_DispatchThreadID) {
@@ -440,7 +441,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     int far_x = -1, other_x = -1;
     float far_z = z;
     bool crack = false;
-    [branch] if (hole) {
+    if (hole) {
         toward = side_of(p, dir);
         away = side_of(p, -dir);
         far_x = toward;
@@ -461,7 +462,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     float far_limit = 0;
     bool as_one = false;
     float2 behind_way = hole && !crack && far_x >= 0 ? moved_behind(int2(far_x, p.y), far_x > p.x ? 1 : -1) : 0;
-    [branch] if (hole && !crack && other_x >= 0 && (flags & 1)) {
+    if (hole && !crack && other_x >= 0 && (flags & 1)) {
         float other_z = made_z(int2(other_x, p.y));
         float2 a = behind_way, b = moved(int2(other_x, p.y));
         float2 o = pf + a;
@@ -505,7 +506,10 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // (In a hole: what is within reach of the hand first. A crack in the ground beside a gun is as
         // much of the gun's side as the ground there.)
         int before = -1;
-        [loop] for (int look = hole ? 0 : 1; look < 2; look++) {
+#ifdef HOLES
+        [loop]
+#endif
+        for (int look = hole ? 0 : 1; look < 2; look++) {
             float need = max(far_z * 1.05, hole && look == 1 ? 0.0005 : 0.01);
             int found = -1;
             [loop] for (int i = hole ? -1 : 0; i < 8; i++) {
@@ -560,7 +564,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
                     }
-                    [branch] if (hole || d > behind_z) {
+                    if (hole || d > behind_z) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
@@ -568,7 +572,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     }
                 }
                 // What is behind, seen through a crack of the near thing: not there.
-                [branch] if (!hole && near_z > 0.01 && abs(hi - p.x) <= 3) {
+                if (!hole && near_z > 0.01 && abs(hi - p.x) <= 3) {
                     [loop] for (int c = 1; c <= 3; c++) {
                         int2 o = int2(p.x - dir * c, p.y);
                         if (o.x < 0 || o.x >= width || abs(made_z(o) - near_z) > 0.1 * near_z) continue;
@@ -580,13 +584,13 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
-    [branch] if (crack) {
+    if (crack) {
         float t = float(p.x - away) / float(toward - away);
         result[p] = show(lerp(frame_at(int2(away, p.y)), frame_at(int2(toward, p.y)), t), float3(1, 1, 1));
         return;
     }
 
-    [branch] if (!hole) {
+    if (!hole) {
         // The soft edge of a near thing is mixed with what is behind it for the frame's eye; the
         // made eye's own last picture has it with what is behind it there.
         int s = int(landed.Load(int3(p, 0)) & 4095u);
