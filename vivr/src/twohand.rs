@@ -925,6 +925,18 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                     && !crate::food::busy(now_us)
                     && (waist || low && !crate::grab::near(0) && !crate::grab::holds(0));
                 k.belt = (belt, belt && waist);
+                // Told: a closed grip that had its time and took none, with room in the gun.
+                let pressed = k.mag.pressed_us;
+                if wants && !holds && !k.mag.carried && pressed != 0 && line.is_none() && k.told < 60
+                    && now_us.saturating_sub(pressed) > EARLY_US
+                    && k.time_us.saturating_sub(pressed) <= EARLY_US
+                {
+                    k.told += 1;
+                    line = Some(format!(
+                        "vr magazine: the left grip closed and took none: the wrist {:.2} m below the eyes (waist {waist}, a holster {elsewhere}), {from_gun:.2} m from the gun, {:.2} m below it, food {}",
+                        crate::holster::left_down(), off.dot(l.below), crate::food::busy(now_us)
+                    ));
+                }
                 if k.mag.step(now_us, hash, wants, belt, (palm - mag_place(&l)).length()) {
                     RELOADS.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1120,7 +1132,7 @@ const CLEAR_M: f32 = 0.25;
 const GRIP_CLOSED: f32 = 0.6;
 const GRIP_OPEN: f32 = 0.35;
 /// A grip closed this long before the hand is at the belt still takes one.
-const EARLY_US: u64 = 200_000;
+const EARLY_US: u64 = 300_000;
 
 #[derive(Clone, Copy)]
 struct Mag {

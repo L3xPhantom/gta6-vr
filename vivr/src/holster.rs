@@ -380,7 +380,10 @@ pub fn settings_line() -> String {
 static AT_WAIST: AtomicBool = AtomicBool::new(false);
 static ELSEWHERE: AtomicBool = AtomicBool::new(false);
 /// The wrist this far below the eyes and this near the body's middle is at the waist (m).
-const WAIST_M: f32 = 0.50;
+/// In the game a hand at the waist read 0.45 to 0.54: nothing nearer 0.50 may be asked for.
+const WAIST_M: f32 = 0.42;
+/// How far below the eyes the left wrist is (m, as bits), for the log.
+static LEFT_DOWN: AtomicU32 = AtomicU32::new(0);
 const WAIST_OUT_M: f32 = 0.45;
 
 fn waist(rel: Vec3) -> bool {
@@ -395,6 +398,11 @@ pub fn left_at() -> (bool, bool) {
     )
 }
 
+/// How far below the eyes the left wrist is (m).
+pub fn left_down() -> f32 {
+    f32::from_bits(LEFT_DOWN.load(Ordering::Relaxed))
+}
+
 /// On a hook call with the arms' goals: each hand's wrist goal and the eyes, in the ped's axes
 /// from its origin (as `pose::set_goals` gets them), and each grip.
 pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<f32>; 2]) {
@@ -402,6 +410,8 @@ pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<
     let size = f32::from_bits(SIZE.load(Ordering::Relaxed));
     let rel = goals.map(|g| g.map(|g| g - eyes));
     AT_WAIST.store(rel[0].is_some_and(waist), Ordering::Relaxed);
+    let down = rel[0].map_or(f32::NAN, |r| -r.z);
+    LEFT_DOWN.store(down.to_bits(), Ordering::Relaxed);
     if !ON.load(Ordering::Relaxed) {
         ELSEWHERE.store(false, Ordering::Relaxed);
         return;
@@ -1288,6 +1298,8 @@ mod tests {
     #[test]
     fn the_waist_is_below_the_food_and_near_the_body() {
         assert!(waist(Place::LeftHip.shape().0) && waist(v(-0.30, 0.15, -0.60)));
+        // As read in the game with the controller at the waist.
+        assert!(waist(v(-0.23, 0.03, -0.49)) && waist(v(-0.24, 0.05, -0.45)));
         // The food's pocket, a hand out ahead on a table, one on a gun held up.
         assert!(!waist(v(-0.15, 0.05, -0.36)) && !waist(v(-0.1, 0.6, -0.6)));
         assert!(!waist(v(0.0, 0.35, -0.3)));
