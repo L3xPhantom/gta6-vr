@@ -3,7 +3,7 @@
 //! that and the eyes further still (read in the game: 0.39 m and 0.10 m), and the headset leans
 //! on top: walking against a building the picture was inside it.
 //!
-//! The script looks (rays, about six times per second) from over the character's middle to the
+//! The script looks (a ray or two, every [`EVERY_US`]) from over the character's middle to the
 //! eyes and a little past them; every frame the picture is held [`KEEP_M`] before what it met,
 //! sliding along it. Only the picture's place, never its turn. The rays go at the eyes' own
 //! height, so that leaning over a counter or a low wall is free, and what the eyes can be led
@@ -27,6 +27,8 @@ const MOST_M: f32 = 1.0;
 /// Time constants of the picture's move away from the wall and back (s).
 const IN_TAU_S: f32 = 0.04;
 const OUT_TAU_S: f32 = 0.15;
+/// The script looks again after this (us).
+const EVERY_US: u64 = 45_000;
 /// A look older than this (us) is not trusted.
 const FRESH_US: u64 = 500_000;
 /// A surface this near level (its normal's part along the world's up) is a floor or a ceiling.
@@ -222,6 +224,11 @@ pub fn eye(now_us: u64) -> Option<Vec3> {
     }
     let [x, y, z] = [0, 1, 2].map(|k| f32::from_bits(EYE[k].load(Ordering::Relaxed)));
     Some(Vec3::new(x, y, z))
+}
+
+/// Whether it is time to look again.
+pub fn due(now_us: u64) -> bool {
+    now_us.saturating_sub(LOOK_US.load(Ordering::Relaxed)) >= EVERY_US
 }
 
 /// The script's look.

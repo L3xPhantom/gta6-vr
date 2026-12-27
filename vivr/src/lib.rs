@@ -610,6 +610,10 @@ struct Buttons {
 /// VRH1 flag (host "dedos"): each hand's u32 at hand+36 holds its buttons.
 const HANDS_BUTTONS: u32 = 1 << 17;
 
+/// B held this long (us) in a seat ducks; let go, the body is up again after this.
+const DUCK_HELD_US: u64 = 200_000;
+const DUCK_UP_US: u64 = 1_200_000;
+
 struct HandsLink {
     base: usize,
     next_try_ms: u64,
@@ -704,6 +708,19 @@ impl HandsLink {
             return None;
         }
         Some(f32::from_bits(self.rd32(32 + 40 * k.min(1) + 32))).filter(|g| g.is_finite())
+    }
+
+    /// The buttons pressed on one controller, straight from the block (fingers.rs `BTN_*`; none
+    /// from a host that does not send them).
+    fn pressed(&self, k: usize) -> u32 {
+        if self.base == 0
+            || self.rd32(0) != HANDS_MAGIC
+            || self.rd32(12) & HANDS_BUTTONS == 0
+            || viper_rt::sys::now_ms().saturating_sub(self.last_change_ms) > STALE_MS
+        {
+            return 0;
+        }
+        self.rd32(32 + 40 * k.min(1) + 36)
     }
 
     /// The left grip is the game's LB now (host 0.5.40): the weapon wheel, once held.
@@ -2532,10 +2549,13 @@ struct Frame {
     ride: ride::Ride,
     ride_veh: usize,
     car_follow_eye: Option<Vec3>,
-    /// Ducking in the seat (car.rs), and how far that takes the picture from the eye point (the
-    /// ped's axes, m).
+    /// Ducking in the seat (car.rs), and whether it has the picture now.
     duck: car::Duck,
-    duck_off: Vec3,
+    ducking: bool,
+    /// Since when (us) B is held in the seat (0: it is not), and until when the body is the game's
+    /// for it.
+    duck_held_us: u64,
+    duck_until_us: u64,
     /// The eyes held before a wall (wall.rs): the picture's move, the same in the ped's axes for
     /// the hands, and when it was last done (us).
     wall: wall::Hold,
@@ -2804,7 +2824,9 @@ impl Frame {
             ride_veh: 0,
             car_follow_eye: None,
             duck: car::Duck::NEW,
-            duck_off: Vec3::new(0.0, 0.0, 0.0),
+            ducking: false,
+            duck_held_us: 0,
+            duck_until_us: 0,
             wall: wall::Hold::NEW,
             wall_ped: Vec3::new(0.0, 0.0, 0.0),
             wall_us: 0,
@@ -3676,8 +3698,20 @@ impl Frame {
         // game's shot bends it to the window, and the open neck came into the picture.
         // Not while getting in or out; nor on a motorcycle: there the neck does not show, and a
         // body held away from the game's pose was left undrawn in some frames.
+        // Nor ducking (B held, the game's own button for it): the body is the game's then, and the
+        // picture goes down with it.
+        let b_held = self.target.is_some_and(|t| !t.on_foot)
+            && self.hands.pressed(1) & fingers::BTN_FACE2 != 0;
+        if !b_held {
+            self.duck_held_us = 0;
+        } else if self.duck_held_us == 0 {
+            self.duck_held_us = now_us.max(1);
+        } else if now_us.saturating_sub(self.duck_held_us) >= DUCK_HELD_US {
+            self.duck_until_us = now_us + DUCK_UP_US;
+        }
         let seated_gun = self.config.veh_hold_body
             && !self.car.following(now_us)
+            && now_us >= self.duck_until_us
             && self.target.is_some_and(|t| {
                 !t.on_foot && t.cabin && t.armed && viper_rt::engine::local_ped() == t.ped
             });
@@ -3988,9 +4022,11 @@ impl Frame {
                 };
                 // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
                 let axes = unsafe { viper_rt::engine::basis(t.ped) };
-                car::on_seat(b, axes, lean + v) + self.duck_off
+                car::on_seat(b, axes, lean + v)
             });
         self.left_up = at.map(|v| v.z);
+        // The wheel is where it was, though the eyes are lower.
+        let at = at.map(|v| v + self.duck_off());
         self.left_grips(at);
         let quiet = holster::car_quiet(now_us);
         let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
@@ -4134,7 +4170,7 @@ impl Frame {
             // to the window left the hand with the gun behind.
             let eyes = match self.veh_frame {
                 Some(b) if !t.on_foot && cfg.head_position && self.verify.ok() => {
-                    eyes + car::on_seat(b, axes, self.car_lean) + self.duck_off
+                    eyes + car::on_seat(b, axes, self.car_lean) + self.duck_off()
                 }
                 _ => eyes,
             };
@@ -4308,6 +4344,9 @@ impl Frame {
             t.armed,
         );
         if let Some(eyes) = self.applied_off {
+            // Held before a wall (wall.rs) the picture moves, and the hands with it; the body's own
+            // places are as far from the eyes as before.
+            let body_eyes = eyes + self.wall_ped;
             // On a ladder the grips hold on to it: no gun comes out of a holster.
             let climbing = climb::on() && pedask::LADDER.yes(now_us);
             let grips = [0, 1].map(|k| {
@@ -4322,7 +4361,7 @@ impl Frame {
             food::observe(
                 now_us,
                 left.map(|(at, g)| {
-                    let wrist = at - eyes;
+                    let wrist = at - body_eyes;
                     (
                         wrist,
                         wrist + turns[0].map_or(Vec3::new(0.0, 0.05, 0.05), |t| t.0 * 0.09),
@@ -4331,7 +4370,7 @@ impl Frame {
                 }),
             );
             if t.on_foot {
-                holster::observe(now_us, holster_goals, eyes, grips);
+                holster::observe(now_us, holster_goals, body_eyes, grips);
             } else {
                 holster::in_car(now_us, self.car_hand(now_us, t, hands));
             }
@@ -4452,7 +4491,7 @@ impl Frame {
         }
         self.car_following = following;
         self.car_follow_eye = None;
-        self.duck_off = Vec3::new(0.0, 0.0, 0.0);
+        self.ducking = false;
         // Back from the game's menu in the same seat: the eye point it had.
         if let Some((veh, eye)) = self.seat_eye.take() {
             if lead_on
@@ -4491,11 +4530,15 @@ impl Frame {
             // Ducking in the seat: the eye point waits and the picture goes with the head. (On a
             // motorbike the eye point goes after the head as it is, below.)
             let ducks = !t.on_foot && !following && cfg.veh_follow && self.ride != ride::Ride::Bike;
+            self.ducking = false;
             if let Some(a) = self.eye.anchor.filter(|_| ducks) {
-                if let Some(p) = self.duck.step(head, a, edt, now_us) {
-                    let e = lead::eye_point(p, eye_forward, eye_up);
-                    self.car_follow_eye = Some(e);
-                    self.duck_off = e - lead::eye_point(a, eye_forward, eye_up);
+                let own = lead::eye_point(a, eye_forward, eye_up);
+                let rest = a + self
+                    .applied_off
+                    .map_or(Vec3::new(0.0, 0.0, 0.0), |o| o - own);
+                if let Some(p) = self.duck.step(head, a, rest, edt, now_us) {
+                    self.car_follow_eye = Some(lead::eye_point(p, eye_forward, eye_up));
+                    self.ducking = true;
                 }
             } else {
                 self.duck.forget();
@@ -4511,7 +4554,7 @@ impl Frame {
                 let head = head.filter(|_| told);
                 if t.on_foot {
                     self.eye.follow(head, edt, now_us)
-                } else if ducks && self.duck.holds(now_us) {
+                } else if ducks && self.duck.holds() {
                     self.eye.anchor
                 } else {
                     self.eye.step(head, edt, now_us)
@@ -4818,6 +4861,17 @@ impl Frame {
                     && !pedask::ROAMING.no(now_us)
                     && !pedask::LADDER.yes(now_us)
             }
+    }
+
+    /// Ducking in the seat: how far that has the picture from where the camera is attached (the
+    /// ped's axes, m).
+    fn duck_off(&self) -> Vec3 {
+        match (self.car_follow_eye, self.applied_off) {
+            (Some(e), Some(a)) if self.ducking && self.config.head_position && self.verify.ok() => {
+                e - a
+            }
+            _ => Vec3::new(0.0, 0.0, 0.0),
+        }
     }
 
     /// Getting in or out: from where the camera is attached to the eye point that follows the
@@ -5167,8 +5221,9 @@ impl Frame {
             self.lean = Vec3::new(0.0, 0.0, 0.0);
             self.lean_ped = Vec3::new(0.0, 0.0, 0.0);
             // No place from the headset: the camera still goes on the eyes.
-            if cfg.head_position && self.verify.ok() && shift.length() > 0.0005 {
-                viewport::set_offset(Some([shift.x, shift.y, shift.z]));
+            if cfg.head_position && self.verify.ok() {
+                let out = shift + self.wall_step(now_us, t, shift);
+                viewport::set_offset((out.length() > 0.0005).then_some([out.x, out.y, out.z]));
             } else {
                 viewport::set_offset(None);
                 self.eye_shift = Vec3::new(0.0, 0.0, 0.0);
@@ -6011,16 +6066,19 @@ fn look_around(g: &Game<'_>, at: Vec3, now_us: u64) -> Option<follow::Around> {
     })
 }
 
-/// The walls between the character (its middle at `at`) and its eyes (wall.rs). People are not
-/// walls: they walk about, and the picture would go with them.
+/// The walls between the character (its middle at `at`) and its eyes (wall.rs): what stands still.
+/// Not people, who walk about, nor loose things, as the gun in the hands may be one; and a vehicle
+/// that moves (a boat with the player on board) is somewhere else by the next frame.
 fn look_ahead(g: &Game<'_>, at: Vec3, eye: Vec3) -> [Option<wall::Wall>; 2] {
+    const STILL_MPS: f32 = 0.3;
     let me = g.player().ok().map(|p| p.entity());
-    let hits = viper::query::Hits::MAP | viper::query::Hits::VEHICLES | viper::query::Hits::OBJECTS;
+    let hits = viper::query::Hits::MAP | viper::query::Hits::VEHICLES;
     wall::look(at, eye, |a, b| {
-        g.raycast(a, b, hits, me.as_ref())
-            .ok()
-            .flatten()
-            .map(|h| (h.position, h.normal))
+        let hit = g.raycast(a, b, hits, me.as_ref()).ok().flatten()?;
+        let speed = hit.entity.as_ref().and_then(|e| e.speed().ok());
+        speed
+            .is_none_or(|v| v < STILL_MPS)
+            .then_some((hit.position, hit.normal))
     })
 }
 
@@ -8476,12 +8534,16 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     );
     // What is solid before the eyes (wall.rs).
     let now_us = viper_rt::sys::now_us();
-    let eye = wall::eye(now_us).filter(|_| wall::on() && !in_vehicle && !lost_screen && !fallen);
-    wall::set_walls(
-        eye.zip(me.position().ok())
-            .map_or([None; 2], |(eye, at)| look_ahead(g, at, eye)),
-        now_us,
-    );
+    if wall::due(now_us) {
+        let on = wall::on() && !in_vehicle && !lost_screen && !fallen;
+        wall::set_walls(
+            wall::eye(now_us)
+                .filter(|_| on)
+                .zip(me.position().ok())
+                .map_or([None; 2], |(eye, at)| look_ahead(g, at, eye)),
+            now_us,
+        );
+    }
     let may_turn = cfg.turn_body && !in_vehicle && !lost_screen && !fallen && !g.is_aiming();
     let by_frame = cfg.turn_smooth && cfg.every_call;
     if may_turn && by_frame {

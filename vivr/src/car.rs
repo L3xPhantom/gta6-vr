@@ -496,7 +496,8 @@ const DUCK_TAU_S: f32 = 0.10;
 const DUCK_SLACK_M: f32 = 0.03;
 /// Back at the eye point (m).
 const DUCK_DONE_M: f32 = 0.005;
-/// Low for this long (us), it is how the ped sits: the eye point is taken there as before.
+/// Low for this long (us), it is how the ped sits: the eye point is taken there as before (and
+/// from there the picture goes up with the head too, if it was a long duck after all).
 const DUCK_MOST_US: u64 = 60_000_000;
 
 /// The picture going with a ducking driver's or passenger's head (the ped's axes).
@@ -507,6 +508,8 @@ pub struct Duck {
     /// Since when (us) the head is low (0: it is not), and whether it counts as ducked.
     low_since: u64,
     down: bool,
+    /// The height of the eye point before a long duck, which had it taken anew low.
+    long: Option<f32>,
     /// How many times, for the log.
     pub times: u32,
 }
@@ -516,6 +519,7 @@ impl Duck {
         at: None,
         low_since: 0,
         down: false,
+        long: None,
         times: 0,
     };
 
@@ -528,42 +532,50 @@ impl Duck {
     }
 
     /// The eye point is to stay where it is now.
-    pub fn holds(&self, now_us: u64) -> bool {
-        self.low_since != 0 && now_us.saturating_sub(self.low_since) < DUCK_MOST_US
+    pub fn holds(&self) -> bool {
+        self.low_since != 0 && self.long.is_none()
     }
 
     /// One reading of the head bone against the eye point's `anchor`: where the picture's head
-    /// goes now (`None`: the eye point's).
+    /// goes now (`None`: the picture is the camera's own). `rest`: where the camera has it (the
+    /// `anchor`, but for the little that the camera is not attached anew for).
     pub fn step(
         &mut self,
         head: Option<Vec3>,
         anchor: Vec3,
+        rest: Vec3,
         dt_s: f32,
         now_us: u64,
     ) -> Option<Vec3> {
-        if let Some(h) = head.filter(|h| h.is_finite()) {
+        let head = head.filter(|h| h.is_finite());
+        if let Some(h) = head {
             let below = anchor.z - h.z;
-            if below > if self.down { DUCK_BACK_M } else { DUCK_FROM_M } {
+            // Taken up there again.
+            self.long = self.long.filter(|z| anchor.z < z - DUCK_BACK_M);
+            let from = if self.down { DUCK_BACK_M } else { DUCK_FROM_M };
+            if below > from || (self.long.is_some() && -below > from) {
                 if self.low_since == 0 {
                     self.low_since = now_us.max(1);
                 }
-                if !self.down && now_us.saturating_sub(self.low_since) >= DUCK_AFTER_US {
+                let been = now_us.saturating_sub(self.low_since);
+                if !self.down && been >= DUCK_AFTER_US {
                     self.down = true;
                     self.times += 1;
+                }
+                if been >= DUCK_MOST_US {
+                    self.long.get_or_insert(anchor.z);
                 }
             } else {
                 self.low_since = 0;
                 self.down = false;
             }
         }
-        let goal = head
-            .filter(|h| self.down && h.is_finite())
-            .unwrap_or(anchor);
+        let goal = head.filter(|_| self.down).unwrap_or(rest);
         let slack = if self.down { DUCK_SLACK_M } else { 0.0 };
-        let at = match (self.at, self.down) {
-            (Some(a), _) => a,
-            (None, true) => anchor,
-            (None, false) => return None,
+        let at = match self.at {
+            Some(a) => a,
+            None if self.down => rest,
+            None => return None,
         };
         let (d, far) = (goal - at, (goal - at).length());
         let at = if dt_s > 0.0 && far > slack {
@@ -955,7 +967,13 @@ mod tests {
             t += 25_000;
             let shake = 0.05 * libm::sinf(i as f32 * 1.7);
             assert!(d
-                .step(Some(seat + Vec3::new(0.0, shake, shake)), seat, 0.025, t)
+                .step(
+                    Some(seat + Vec3::new(0.0, shake, shake)),
+                    seat,
+                    seat,
+                    0.025,
+                    t
+                )
                 .is_none());
         }
         // Down in 0.3 s and kept there, the car shaking the head: there within a second.
@@ -964,28 +982,28 @@ mod tests {
             let k = (i as f32 / 12.0).min(1.0);
             let shake = 0.02 * libm::sinf(i as f32 * 1.7);
             let h = seat + (low - seat) * k + Vec3::new(0.0, 0.0, shake);
-            let now = d.step(Some(h), seat, 0.025, t).unwrap_or(seat);
+            let now = d.step(Some(h), seat, seat, 0.025, t).unwrap_or(seat);
             most = most.max((now - was).length());
             was = now;
             if i == 40 {
                 assert!((now - low).length() < 0.06, "{now:?}");
             }
         }
-        assert!(d.holds(t) && d.times == 1);
+        assert!(d.holds() && d.times == 1);
         // One reading lost: the picture does not go anywhere with it.
-        let kept = d.step(None, seat, 0.0, t).unwrap();
+        let kept = d.step(None, seat, seat, 0.0, t).unwrap();
         assert!((kept - was).length() < 1e-6);
         // And up again: at the eye point itself in the end.
         let mut last = Some(was);
         for i in 0..80u32 {
             t += 25_000;
             let k = (i as f32 / 12.0).min(1.0);
-            last = d.step(Some(low + (seat - low) * k), seat, 0.025, t);
+            last = d.step(Some(low + (seat - low) * k), seat, seat, 0.025, t);
             let now = last.unwrap_or(seat);
             most = most.max((now - was).length());
             was = now;
         }
-        assert!(last.is_none() && !d.holds(t));
+        assert!(last.is_none() && !d.holds());
         assert!(most < 0.12, "{most}");
     }
 
@@ -996,18 +1014,34 @@ mod tests {
         let mut t = 1_000_000u64;
         for _ in 0..2_390 {
             t += 25_000;
-            d.step(Some(low), seat, 0.025, t);
+            d.step(Some(low), seat, seat, 0.025, t);
         }
-        assert!(d.holds(t));
+        assert!(d.holds());
         t += 1_000_000;
-        assert!(!d.holds(t));
+        d.step(Some(low), seat, seat, 0.025, t);
+        assert!(!d.holds());
         // Taken there: the picture ends at the new eye point.
-        let mut last = None;
+        let mut was = low;
         for _ in 0..80 {
             t += 25_000;
-            last = d.step(Some(low), low, 0.025, t);
+            was = d.step(Some(low), low, low, 0.025, t).unwrap_or(low);
         }
-        assert!(last.is_none());
+        assert!((was - low).length() < 0.04);
+        // A long duck after all: up again with the head, and at rest once the eye point is.
+        let (mut most, mut last) = (0.0f32, None);
+        for i in 0..80u32 {
+            t += 25_000;
+            let h = low + (seat - low) * (i as f32 / 12.0).min(1.0);
+            let anchor = if i < 60 { low } else { seat };
+            last = d.step(Some(h), anchor, anchor, 0.025, t);
+            let now = last.unwrap_or(anchor);
+            most = most.max((now - was).length());
+            was = now;
+            if i == 40 {
+                assert!((now - seat).length() < 0.05, "{now:?}");
+            }
+        }
+        assert!(last.is_none() && most < 0.08, "{most}");
     }
 
     #[test]

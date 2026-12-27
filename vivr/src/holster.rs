@@ -717,17 +717,25 @@ fn take_grab(now_us: u64) -> Option<Grab> {
 /// (0.9.198) The weapons the game says the player has not got, though the inventory still lists them
 /// and even finds them (seen 27-12-2026: a pistol and a shotgun no longer carried kept their
 /// holsters, and drawing one left the hand empty).
+///
+/// (The table of commands gives the game's answer as likely, not as tried: hence `wrong`.)
 struct Gone {
     hashes: [u32; 8],
     n: usize,
-    /// It said so of one that then was in the hand: its word is not taken any more.
+    /// It says so of the one that is in the hand, since when (us; 0: no) ...
+    doubt_since: u64,
+    /// ... and went on saying so: its word is not taken any more.
     wrong: bool,
 }
+
+/// The game's no to the weapon in the hand is wrong after this long (us).
+const DOUBT_US: u64 = 1_000_000;
 
 impl Gone {
     const NEW: Gone = Gone {
         hashes: [0; 8],
         n: 0,
+        doubt_since: 0,
         wrong: false,
     };
 
@@ -749,14 +757,27 @@ impl Gone {
             .collect()
     }
 
-    /// The weapon in the hand now. Whether it shows the game's word to be wrong.
-    fn held(&mut self, hash: u32) -> bool {
-        let wrong = hash != 0 && !self.wrong && self.hashes[..self.n].contains(&hash);
-        if wrong {
-            self.wrong = true;
-            self.n = 0;
+    /// The weapon in the hand now, if it is one of them: asked again, as it may just have been
+    /// picked up. `Some(true)`: it has been, and the list is to be made anew; `Some(false)`: the
+    /// game goes on saying no, which is wrong.
+    fn held(&mut self, hash: u32, now_us: u64, got: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        if hash == 0 || self.wrong || !self.hashes[..self.n].contains(&hash) {
+            self.doubt_since = 0;
+            return None;
         }
-        wrong
+        if got() != Some(false) {
+            self.doubt_since = 0;
+            self.n = 0;
+            return Some(true);
+        }
+        if self.doubt_since == 0 {
+            self.doubt_since = now_us.max(1);
+        }
+        self.wrong = now_us.saturating_sub(self.doubt_since) >= DOUBT_US;
+        self.wrong.then(|| {
+            self.n = 0;
+            false
+        })
     }
 }
 
@@ -1264,8 +1285,14 @@ mod game {
             }
             let held = me.weapon_in_hand().ok().flatten().map_or(0, |w| w.hash());
             let was = core::mem::replace(&mut h.seen, held);
-            if h.gone.held(held) {
+            // SAFETY: the local player's ped, on the home thread.
+            let word = h.gone.held(held, now_us, || unsafe {
+                (ped != 0).then(|| has_got(ped, held)).flatten()
+            });
+            if word.is_some() {
                 h.filled_at = 0;
+            }
+            if word == Some(false) {
                 return Some(alloc::format!(
                     "vr holster: {} is in the hand, though the game says the player has not got it: that is not asked any more",
                     name_of(h, held)
@@ -1718,12 +1745,27 @@ mod tests {
     }
 
     #[test]
+    fn a_weapon_picked_up_again_is_asked_about_again() {
+        let mut gone = Gone::NEW;
+        gone.sift(alloc::vec![1, 2], |h| Some(h == 1));
+        // In the hand before the list is made anew: no fault of the game's.
+        assert_eq!(gone.held(2, 10, || Some(true)), Some(true));
+        assert!(!gone.wrong);
+        assert_eq!(gone.sift(alloc::vec![1, 2], |h| Some(h == 2)), [2]);
+    }
+
+    #[test]
     fn a_weapon_in_the_hand_shows_the_games_word_to_be_wrong() {
         let mut gone = Gone::NEW;
         let all = alloc::vec![1, 2];
         assert_eq!(gone.sift(all.clone(), |h| Some(h == 1)), [1]);
-        assert!(!gone.held(0) && !gone.held(1));
-        assert!(gone.held(2) && !gone.held(2));
+        let no = || Some(false);
+        assert_eq!(gone.held(0, 1, no), None);
+        assert_eq!(gone.held(1, 1, no), None);
+        // For a moment it may lag; for a second it is wrong.
+        assert_eq!(gone.held(2, 10, no), None);
+        assert_eq!(gone.held(2, 10 + DOUBT_US, no), Some(false));
+        assert_eq!(gone.held(2, 20 + DOUBT_US, no), None);
         assert_eq!(gone.sift(all.clone(), |_| Some(false)), all);
     }
 
