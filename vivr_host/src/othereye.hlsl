@@ -826,7 +826,20 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // made eye's own last picture has it with what is behind it there.
         int s = int(landed.Load(int3(p, 0)) & 4095u);
         [branch] if ((asuint(shaped.Load(int3(s, p.y, 0))) & 1u) && (flags & 1)) {
-            float2 q = pf + moved(p);
+            float2 m = moved(p);
+            float2 q = pf + m;
+            // (Of a hand that went far that place is not so exact: from a little inside it, not to draw
+            // a thread of what is behind.)
+            float far = width / 64;
+            [branch] if (z > near_plane / 1.5 && any(abs(m - with_head(pf, 0)) > far) && any(abs(m) > far)) {
+                float2 unit = float2(size) / float2(active);
+                float2 from = q;
+                [loop] for (int i = 0; i < 9 && old_range(q).x < z * 0.7; i++) {
+                    // (The last turn: none of them, as it was.)
+                    float2 by = float2(i & 2 ? 0 : (i & 1 ? -1 : 1), i & 2 ? (i & 1 ? -1 : 1) : 0);
+                    q = i < 8 ? from + by * unit * (i < 4 ? 2 : 4) : from;
+                }
+            }
             if (in_old(q) && abs(old_wide(q).y - z) < 0.12 * z + 1e-5) {
                 result[p] = show(old_at(q), float3(1, 0, 1));
                 return;
