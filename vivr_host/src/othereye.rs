@@ -9,7 +9,7 @@
 //!
 //! What this has against the add-on: the holes beside near things are not filled with repeated
 //! pieces of them, soft edges go with their own thing, and there is no closed file to download.
-//! The work is in `othereye.hlsl`, four compute passes.
+//! The work is in `othereye.hlsl`, five compute passes.
 //!
 //! Runs on the headset thread only, recording into the renderer's list; the caller makes sure
 //! the card has finished the last list this was recorded into (one set of textures and
@@ -65,11 +65,12 @@ const READ: usize = 9;
 const WRITTEN: usize = 5;
 /// Ours: guide, way, shaped, landed, and the picture (in the order of u0 to u4).
 const OURS: usize = 5;
-const PASSES: [PCSTR; 4] = [
+const PASSES: [PCSTR; 5] = [
     s!("guide_cs"),
     s!("edges_cs"),
     s!("scatter_cs"),
     s!("fill_cs"),
+    s!("holes_cs"),
 ];
 
 /// The state textures are read in here.
@@ -317,7 +318,7 @@ impl OtherEye {
         log!("own_other_eye: off for this run: {why}");
     }
 
-    /// The four passes. An error comes before anything is recorded.
+    /// The five passes. An error comes before anything is recorded.
     unsafe fn draw(
         &mut self,
         list: &ID3D12GraphicsCommandList,
@@ -613,7 +614,9 @@ impl Gpu {
         list.ResourceBarrier(&[done(2), settle]);
         go(2);
         list.ResourceBarrier(&[done(3), write(4)]);
+        // (Each writes the points the other leaves out.)
         go(3);
+        go(4);
         list.ResourceBarrier(&[done(4)]);
         turn(READABLE, pixel);
         Ok(())

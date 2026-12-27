@@ -5,8 +5,8 @@
 // 2. edges:   the soft edge of a near thing goes with the thing; what is next to it, whose
 //             colour is mixed with it, is not used.
 // 3. scatter: every point of the frame lands where the other eye sees it; the nearest stays.
-// 4. fill:    the made picture: what landed, and where nothing did, the made eye's own last
-//             picture at the place that point had in it.
+// 4. fill:    the made picture where something landed.
+// 5. holes:   where nothing did: the made eye's own last picture at the place that point had in it.
 //
 // Depth is reversed (near / distance): 0 is the sky.
 //
@@ -230,7 +230,7 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
     }
 }
 
-// --- 4 ---
+// --- 4 and 5 ---
 
 // The depth of what landed at a point; below 0: nothing did.
 float made_z(int2 p) {
@@ -409,14 +409,18 @@ float3 frame_at(int2 p) {
 
 float4 show(float3 c, float3 mark) { return float4((flags & 4) ? lerp(c, mark, 0.7) : c, 1); }
 
-[numthreads(8, 8, 1)]
-void fill_cs(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= size)) return;
-    int2 p = int2(id.xy);
+// A thing this far at this column of the made picture is past the frame's border: that the frame does
+// not show it says nothing.
+bool past_border(int x, float z) {
+    float at = float(x) - shift * z;
+    return at < 0 || at > size.x - 1.0;
+}
+
+// One point of the made picture. `hole`: nothing landed there (known when the shader is made, so that
+// the many points where something did are not slowed down by what only the others need).
+void make(int2 p, float z, bool hole) {
     float2 pf = float2(p);
     int width = int(size.x);
-    float z = made_z(p);
-    bool hole = z < 0;
     // The made eye sees more of this side of near things than the frame does: they are looked
     // for the other way.
     int dir = shift > 0 ? 1 : -1;
@@ -458,7 +462,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             }
             // (Farther than an arm reaches, that is somebody or something who stood there; if they walked
             // away, `gone` says so.)
-            as_one = d < max(other_z, near_plane / 1.5);
+            as_one = d < max(other_z, near_plane / 1.5) || past_border(p.x, d);
         }
         // (For what stood still, below: how near it can be. The near side, if it moved by itself,
         // is not a part of that.)
@@ -497,6 +501,14 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 if (x < 0 || x >= width) break;
                 if (made_z(int2(x, p.y)) > need) { found = x; break; }
             }
+            // A near thing that the frame's own border cuts goes on past it, as far as this eye sees more
+            // of it: from where the border landed.
+            [branch] if (found < 0) {
+                int rim = shift > 0 ? 0 : width - 1;
+                float rim_z = shaped.Load(int3(rim, p.y, 0));
+                int x = rim + int(round(shift * rim_z)) + dir * 2;
+                if (rim_z > max(need, near_plane / 1.5) && x >= 0 && x < width && (p.x - x) * dir < 0 && made_z(int2(x, p.y)) > need) found = x;
+            }
             if (found == before) break;
             before = found;
             [branch] if (found >= 0) {
@@ -530,11 +542,27 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     // is a step that can be taken.)
                     float2 back_way = hole ? (crack ? moved(int2(far_x, p.y)) : far_x >= 0 ? behind_way : 1e6) : moved(p);
                     float step = all(abs(near_way - back_way) < 1.5) ? 0.5 : 0.8;
-                    [branch] if (hole || old_z(q) > behind_z) {
+                    // (Past the frame's border: any part of the hand or of what it holds.)
+                    float d = old_z(q);
+                    if (d > max(near_plane / 1.5, far_z * 1.12) && past_border(p.x, d)) {
+                        result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
+                        return;
+                    }
+                    [branch] if (hole || d > behind_z) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
                         }
+                    }
+                }
+                // What is behind, seen through a crack of the near thing: not there.
+                [branch] if (!hole && near_z > 0.01 && abs(hi - p.x) <= 3) {
+                    [loop] for (int c = 1; c <= 3; c++) {
+                        int2 o = int2(p.x - dir * c, p.y);
+                        if (o.x < 0 || o.x >= width || abs(made_z(o) - near_z) > 0.1 * near_z) continue;
+                        float t = float(c) / float(c + abs(hi - p.x));
+                        result[p] = show(lerp(frame_at(o), frame_at(int2(hi, p.y)), t), float3(1, 1, 1));
+                        return;
                     }
                 }
             }
@@ -558,7 +586,12 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             }
         }
         // (Only what is so near that it can be.)
-        float slant = (flags & 1) && abs(shift) * z > 24 ? drawn_out_around(s, p.y) : 0;
+        float slant = 0;
+        [branch] if ((flags & 1) && abs(shift) * z > 24) {
+            slant = drawn_out_around(s, p.y);
+            // (Little by little too where the frame's border cuts a near thing and the rest is this eye's.)
+            slant = max(slant, 1 - float(shift > 0 ? s : width - 1 - s) / 48);
+        }
         [branch] if (slant > 0) {
             // A side the frame sees at a slant, drawn out over what this eye sees of it: this eye
             // had it whole, if the same thing is there. (Little by little: a shine is not in the
@@ -609,7 +642,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     bool seen = in_old(q);
     float2 range = seen ? old_wide(q) : float2(0, 0);
     bool behind = seen && (range.y <= far_z * 1.06 + 1e-5 || other_x < 0);
-    bool deeper = seen && old_z(q) < far_z * 0.8;
+    // (Past the frame's border, where nothing says what is there: any part of the hand or the gun.)
+    bool deeper = seen && old_z(q) < (other_x < 0 ? min(far_z * 0.8, near_plane / 1.5) : far_z * 0.8);
+    if (other_x < 0) far_limit = near_plane / 1.5;
     if (behind && !deeper) {
         result[p] = show(old_at(q), float3(0, 1, 0));
         return;
@@ -738,6 +773,17 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         result[p] = show(old_at(o), float3(0.6, 0.3, 1));
         return;
     }
+    // From beside it, away from the near thing: what this eye saw there was that thing.
+    [branch] if (seen && other_x >= 0) {
+        [loop] for (int k = 1; k <= 8; k++) {
+            float2 o = q + float2((far_x > p.x ? 4 : -4) * k, 0);
+            if (!in_old(o)) break;
+            if (old_range(o).y < thing) {
+                result[p] = show(old_at(o), float3(0.6, 0.3, 1));
+                return;
+            }
+        }
+    }
     // Never seen by this eye: what is next to the hole on the far side, mirrored.
     int out_dir = far_x > p.x ? 1 : -1;
     int m = far_x + out_dir * (abs(far_x - p.x) + 1);
@@ -745,4 +791,18 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         m = far_x;
     }
     result[p] = show(frame_at(int2(m, p.y)), float3(1, 0, 0));
+}
+
+[numthreads(8, 8, 1)]
+void fill_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    float z = made_z(int2(id.xy));
+    [branch] if (z >= 0) make(int2(id.xy), z, false);
+}
+
+[numthreads(8, 8, 1)]
+void holes_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    float z = made_z(int2(id.xy));
+    [branch] if (z < 0) make(int2(id.xy), z, true);
 }
