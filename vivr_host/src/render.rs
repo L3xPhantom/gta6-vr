@@ -1352,7 +1352,10 @@ impl Renderer {
                 stereo.afw_baseline,
             );
         }
-        if warped.is_none() && cfg.puredark {
+        // (While our shaders are made, the plugin goes on if it was at work, but is not started for
+        // that second.)
+        let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
+        if warped.is_none() && cfg.puredark && !not_yet {
             warped = self.afw.record(
                 &self.device,
                 &self.queue,

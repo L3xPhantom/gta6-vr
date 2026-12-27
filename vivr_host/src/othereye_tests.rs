@@ -208,7 +208,7 @@ fn the_made_eye_sees_what_it_should() {
             let truth = picture(1, &want);
             let judge = |fresh: &Frame, old: Option<&Frame>| {
                 let ours = fresh.depth.as_ref().unwrap().jitter[0] == JITTER[1][0] as f32;
-                let mut own = OtherEye::default();
+                let mut own = OtherEye::now(&device);
                 let mut made = None;
                 run(&device, &queue, |list| {
                     made = own.record(&device, list, fresh, old, 0.0, IPD as f32);
@@ -404,7 +404,7 @@ fn kept_frames() {
                 continue;
             };
             let (n, t) = (frame(&n, 8), frame(&t, 7));
-            let mut own = OtherEye::default();
+            let mut own = OtherEye::now(&device);
             let mut made = None;
             run(&device, &queue, |list| {
                 made = own.record(&device, list, &n, Some(&t), 0.0, eyes);

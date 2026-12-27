@@ -131,6 +131,13 @@ pub(crate) struct Afw {
     dead: bool,
 }
 
+impl Afw {
+    /// It has been given a frame in this run.
+    pub(crate) fn at_work(&self) -> bool {
+        self.crop[0].is_some()
+    }
+}
+
 /// Why a frame was not given to the plugin (once in the log each).
 fn refuse(why: &str) -> Option<Warped> {
     REFUSED.fetch_add(1, Ordering::Relaxed);
