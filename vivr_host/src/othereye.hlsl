@@ -58,6 +58,27 @@ int2 inside(int2 p) { return clamp(p, int2(0, 0), int2(size) - 1); }
 // Two depths are of one surface that goes on.
 bool joined(float a, float b) { return abs(a - b) <= 0.03 * max(a, b); }
 
+// The same for the depths of four points in a row, between the middle two. A flat thing's depth
+// changes evenly along a line however steep it is, and a step from one thing to another does not.
+bool goes_to(float before, float a, float b, float after) {
+    if (a < 0 || b < 0) return false;
+    float by = b - a;
+    if (abs(by) <= 0.03 * max(a, b)) return true;
+    if (abs(by) > 0.3 * max(a, b)) return false;
+    return (before >= 0 && abs(a - before - by) < 0.3 * abs(by)) || (after >= 0 && abs(after - b - by) < 0.3 * abs(by));
+}
+
+// How a still point of the made picture moved since the made eye's last one, from the cameras.
+// `z` 0: only what the turn of the head did.
+float2 with_head(float2 at, float z) {
+    float2 p = at + 0.5;
+    float3 v = float3((p / float2(size) * 2 - 1) * float2(extent.x, -extent.y), -1);
+    float3 q = float3(dot(old_right.xyz, v), dot(old_up.xyz, v), dot(old_back.xyz, v));
+    q += float3(old_right.w, old_up.w, old_back.w) * (z / near_plane);
+    if (-q.z <= 0.1) return 0;
+    return (0.5 + float2(0.5, -0.5) / extent * q.xy / -q.z) * float2(size) - p;
+}
+
 // --- 1 ---
 
 [numthreads(8, 8, 1)]
@@ -107,12 +128,7 @@ void guide_cs(uint3 id : SV_DispatchThreadID) {
     if (!(flags & 2)) {
         // The last picture is older than the motion: as if the world stood still, and what is
         // nearer than a metre went with the head.
-        float2 p = float2(float(id.x) + shift * total.x, id.y) + 0.5;
-        float3 v = float3((p / float2(size) * 2 - 1) * float2(extent.x, -extent.y), -1);
-        float3 q = float3(dot(old_right.xyz, v), dot(old_up.xyz, v), dot(old_back.xyz, v));
-        if (total.x < near_plane) q += float3(old_right.w, old_up.w, old_back.w) * (total.x / near_plane);
-        total.yz = 0;
-        if (-q.z > 0.1) total.yz = (0.5 + float2(0.5, -0.5) / extent * q.xy / -q.z) * float2(size) - p;
+        total.yz = with_head(float2(float(id.x) + shift * total.x, id.y), total.x < near_plane ? total.x : 0);
     }
     out_guide[id.xy] = total.x;
     out_way[id.xy] = clamp(total.yz, -16000.0, 16000.0);
@@ -169,7 +185,12 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
     if (z0 < 0) return;
     float z1 = x + 1 < int(size.x) ? shaped.Load(int3(x + 1, y, 0)) : -1;
     float a = float(x) + shift * z0;
-    if (z1 < 0 || !joined(z0, z1)) {
+    float before = x > 0 ? shaped.Load(int3(x - 1, y, 0)) : -1;
+    float after = x + 2 < int(size.x) ? shaped.Load(int3(x + 2, y, 0)) : -1;
+    if (!goes_to(before, z0, z1, after)) {
+        // (The end of a side that is turned away is not seen either.)
+        float older = x > 1 ? shaped.Load(int3(x - 2, y, 0)) : -1;
+        if (goes_to(older, before, z0, z1) && 1 + shift * (z0 - before) < 0) return;
         int p = int(floor(a + 0.5));
         if (p >= 0 && p < int(size.x)) InterlockedMax(out_landed[int2(p, y)], packed(z0, x));
         return;
@@ -329,7 +350,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     float2 near_way = 0;
     [branch] if (toward >= 0 && (flags & 1)) {
         static const int NEAR[8] = {1, 3, 6, 12, 24, 48, 96, 160};
-        float need = max(far_z * 1.12, hole ? 0.0005 : 0.01);
+        float need = max(far_z * 1.05, hole ? 0.0005 : 0.01);
         int found = -1;
         [loop] for (int i = hole ? -1 : 0; i < 8; i++) {
             int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
@@ -337,7 +358,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             if (made_z(int2(x, p.y)) > need) { found = x; break; }
         }
         [branch] if (found >= 0) {
-            float limit = made_z(int2(found, p.y)) * 0.85;
+            float limit = made_z(int2(found, p.y));
+            limit = max(limit * 0.85, (limit + far_z) * 0.5);
             int lo = p.x, hi = found;
             [loop] for (int k = 0; k < 9 && abs(hi - lo) > 1; k++) {
                 int mid = (lo + hi) / 2;
@@ -346,14 +368,22 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             near_z = made_z(int2(hi, p.y));
             // (A step, not a floor or a wall that comes nearer little by little.)
             float beside = made_z(int2(lo, p.y));
-            if (beside >= 0 && beside > near_z * 0.92) near_z = -1;
+            if (beside >= 0 && beside > near_z * 0.97) near_z = -1;
             int2 e = int2(hi, p.y);
             int2 e2 = inside(int2(hi + dir * 3, p.y));
             if (abs(made_z(e2) - near_z) < 0.15 * near_z) e = e2;
             near_way = moved(e);
             float2 q = pf + near_way;
             [branch] if (near_z > 0 && in_old(q)) {
-                float behind_z = max(far_z * 1.12, near_z * 0.25);
+                // (Halfway to what is behind, or a little nearer than that when it is far off.)
+                float behind_z = max(min((far_z + near_z) * 0.5, far_z * 1.12), near_z * 0.25);
+                // The side goes away from the eye: what is not the head's turn is less there.
+                float side_z = old_z(q);
+                if (side_z > behind_z && side_z < near_z) {
+                    float2 turn = with_head(pf, 0);
+                    float2 nearer = pf + turn + (near_way - turn) * (side_z / near_z);
+                    if (in_old(nearer) && old_z(nearer) > behind_z) q = nearer;
+                }
                 bool same = goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z);
                 if (same && (hole || old_z(q) > behind_z)) {
                     result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
