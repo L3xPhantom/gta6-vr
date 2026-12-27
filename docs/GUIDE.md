@@ -167,14 +167,16 @@ menu > Controllers > "Weapon wheel in 3D".
 
 - The view is the car's cabin; lean to look out of the window.
 - Left stick drives (forward = accelerate, back = brake/reverse), right trigger = handbrake.
-- **Hold the left grip** to draw your pistol, let go to put it away. It is in the left hand: point
-  with it and shoot with the **left trigger**. With the gun out the right stick drives too.
+- **Press the left grip** to draw your pistol. It stays in the left hand when you let go: point with it
+  and shoot with the **left trigger**. It goes away when that hand takes the wheel, when you let go of the
+  grip with the hand down in your lap, or after 20 seconds without using it (`veh_gun_stays = false` in
+  `vivr.toml`: as soon as you let go). While you hold the grip the right stick drives too.
 - Getting in and out works as usual (the game's button for it).
 - **Steer by hand:** put your hands where the wheel is and close the grips. Turn them as you would turn
   the wheel. One hand is enough, and you can go hand over hand: while one holds on, the wheel stays turned.
   Let go with both and the left stick steers again (menu > Controllers > "Steer by hand").
 - **The left grip** takes the wheel when that hand is at the wheel, and the pistol anywhere else, for example
-  by the window. While that hand is on the wheel its trigger does not shoot. To have the left grip only for
+  by the window or raised to aim. While that hand is on the wheel its trigger does not shoot. To have the left grip only for
   the pistol: menu > Controllers > "Both hands on wheel". On motorbikes and boats only the right hand steers.
 - With a hand on the wheel the stick is for the pedals; it steers only if you push it well to a side.
 - **Motorbikes:** lean your body back to lift the front wheel.

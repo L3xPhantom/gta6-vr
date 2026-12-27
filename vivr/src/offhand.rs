@@ -114,9 +114,20 @@ fn inverse((q, t): Pose) -> Pose {
 }
 /// Does that weapon hang from the player's left hand?
 unsafe fn in_left_hand(entity: usize) -> bool {
-    let (lookup, ped) = (LOOKUP.load(Ordering::Relaxed), PED.load(Ordering::Relaxed));
-    if lookup == 0 || ped == 0 || !plausible(entity) {
-        return false;
+    let bones = BONES.load(Ordering::Relaxed);
+    bone_of(entity, PED.load(Ordering::Relaxed))
+        .is_some_and(|b| (bones & 0xFFFF..=bones >> 16).contains(&u32::from(b)))
+}
+
+/// Which of `ped`'s bones that weapon hangs from, by the game's own table (`None`: not from that
+/// ped, from no bone, or the table is not there).
+///
+/// # Safety
+/// On a thread of the game.
+pub unsafe fn bone_of(entity: usize, ped: usize) -> Option<u16> {
+    let lookup = LOOKUP.load(Ordering::Relaxed);
+    if lookup == 0 || ped == 0 || !plausible(entity) || !readable(entity + ENTITY_HANDLE, 4) {
+        return None;
     }
     let f: unsafe extern "system" fn(u32) -> usize = core::mem::transmute(lookup);
     let record = f(rd::<u32>(entity + ENTITY_HANDLE));
@@ -124,11 +135,9 @@ unsafe fn in_left_hand(entity: usize) -> bool {
         || !readable(record, RECORD_BONE + 4)
         || rd::<usize>(record + RECORD_ON) != ped
     {
-        return false;
+        return None;
     }
-    let bones = BONES.load(Ordering::Relaxed);
-    u32::try_from(rd::<i16>(record + RECORD_BONE))
-        .is_ok_and(|b| (bones & 0xFFFF..=bones >> 16).contains(&b))
+    u16::try_from(rd::<i16>(record + RECORD_BONE)).ok()
 }
 
 fn forget() {

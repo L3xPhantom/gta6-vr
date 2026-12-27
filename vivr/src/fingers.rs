@@ -314,6 +314,80 @@ pub fn support_want() -> Want {
     }
 }
 
+/// The fingers round a pistol's handle, the index straight along it off the trigger.
+fn round_handle(on_trigger: bool, trigger: f32) -> Want {
+    let index = if on_trigger {
+        0.35 + 0.25 * trigger.clamp(0.0, 1.0)
+    } else {
+        0.04
+    };
+    Want {
+        curl: [0.55, index, 0.75, 0.78, 0.8],
+        weight: [1.0; FINGERS],
+    }
+}
+
+/// A turn as a mirror across the plane of x and y shows it.
+fn mirror_z(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], q[2], q[3]]
+}
+
+/// One finger's turns (each below the one before) of the right hand, as the left hand's finger
+/// has them in the mirror. `rr`, `rl`: the two fingers' rest turns; `fr`, `fl`: the hands' own
+/// frames (along the fingers, the thumb's side) in their axes. How the two skeletons' bones differ
+/// is told from the rest pose, where the hands are each other's mirror image.
+fn mirror_finger(
+    q: &[[f32; 4]; JOINTS],
+    rr: &[[f32; 4]; JOINTS],
+    rl: &[[f32; 4]; JOINTS],
+    fr: [f32; 4],
+    fl: [f32; 4],
+) -> [[f32; 4]; JOINTS] {
+    let no = [0.0, 0.0, 0.0, 1.0];
+    let (mut held, mut rest_r, mut rest_l, mut parent) = (no, no, no, no);
+    core::array::from_fn(|j| {
+        held = qmul(held, q[j]);
+        rest_r = qmul(rest_r, rr[j]);
+        rest_l = qmul(rest_l, rl[j]);
+        let seen = |x: [f32; 4]| qmul(fl, mirror_z(qmul(conj(fr), x)));
+        let own = qmul(conj(seen(rest_r)), rest_l);
+        let at = qmul(seen(held), own);
+        let local = qmul(conj(parent), at);
+        parent = at;
+        local
+    })
+}
+
+/// The right hand's learnt fingers on a gun, for the left hand `left`.
+fn mirrored(q: &GripQ, left: &Hand) -> Option<GripQ> {
+    let right = HANDS[1]
+        .read()
+        .filter(|h| h.skel == left.skel && h.n == FINGERS)?;
+    let frame = |k: usize| {
+        let a = crate::pose::rest_axes(k)?;
+        let f = crate::twohand::frame((Vec3::new(a[0], a[1], a[2]), Vec3::new(a[3], a[4], a[5])))?;
+        Some(crate::pose::quat_of(&f))
+    };
+    let (fr, fl) = (frame(1)?, frame(0)?);
+    // The thumb to the thumb, the others in turn from the index.
+    let nth = |h: &Hand, i: usize| if i < h.thumb { i } else { i.wrapping_sub(1) };
+    let mut out = NO_GRIP.q;
+    for (i, o) in out.iter_mut().enumerate() {
+        let from = (0..FINGERS).find(|j| {
+            if i == left.thumb {
+                *j == right.thumb
+            } else {
+                *j != right.thumb && nth(&right, *j) == nth(left, i)
+            }
+        })?;
+        if right.len[from] != left.len[i] {
+            return None;
+        }
+        *o = mirror_finger(&q[from], &right.rest[from], &left.rest[i], fr, fl);
+    }
+    grip_ok(&out).then_some(out)
+}
+
 /// What the controller asks of one hand's fingers: how closed (0 open, 1 closed) and how much
 /// of it is used against the game's fingers (0 to 1), per finger in the skeleton's order of
 /// `fingers` (thumb at `thumb`; the others from the index outwards by `order`).
@@ -980,6 +1054,18 @@ pub unsafe fn pose_hand(
             held = grip_of(gun_hash);
         }
     }
+    // (0.9.193) The left hand's gun in a vehicle: as the right hand's fingers hold it, mirrored;
+    // before that gun's grip is learnt, closed round its handle.
+    if armed && k == 0 && crate::pose::car_holds() {
+        held = grip_of(crate::pose::gh_weapon()).and_then(|q| mirrored(&q, &h));
+        if held.is_none() {
+            let w = round_handle(on_trigger_now, input.map_or(0.0, |(t, _, _)| t));
+            want = Want {
+                curl: order.map(|o| w.curl[o]),
+                weight: w.weight,
+            };
+        }
+    }
     if held.is_some() {
         want.weight = [1.0; FINGERS];
         GRIP_USED.fetch_add(1, Ordering::Relaxed);
@@ -1289,6 +1375,63 @@ mod tests {
             in_place(0, x(Vec3::new(0.5, 0.0, 0.0)), [f32::NAN; 3]).t.x,
             0.5
         );
+    }
+
+    #[test]
+    fn the_left_hand_holds_a_gun_as_the_right_ones_mirror_image() {
+        let turn = |x: f32, y: f32, z: f32, deg: f32| {
+            let l = (x * x + y * y + z * z).sqrt();
+            let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+            [x / l * s, y / l * s, z / l * s, c]
+        };
+        let (fr, fl) = (turn(0.2, 1.0, 0.3, 40.0), turn(-1.0, 0.4, 0.1, 110.0));
+        let rr = [
+            turn(1.0, 0.0, 0.2, 80.0),
+            turn(0.0, 0.0, 1.0, 5.0),
+            turn(0.0, 0.1, 1.0, 8.0),
+            turn(0.0, 0.0, 1.0, 2.0),
+        ];
+        // The left skeleton: the mirror image, each bone's own axes turned some way about.
+        let own = [
+            turn(1.0, 0.0, 0.0, 180.0),
+            turn(1.0, 0.0, 0.0, 180.0),
+            turn(0.0, 1.0, 0.0, 90.0),
+            turn(0.3, 1.0, 0.0, 70.0),
+        ];
+        let no = [0.0, 0.0, 0.0, 1.0];
+        let seen = |x: [f32; 4]| qmul(fl, mirror_z(qmul(conj(fr), x)));
+        let (mut at, mut parent) = (no, no);
+        let rl: [[f32; 4]; JOINTS] = core::array::from_fn(|j| {
+            at = qmul(at, rr[j]);
+            let here = qmul(seen(at), own[j]);
+            let l = qmul(conj(parent), here);
+            parent = here;
+            l
+        });
+        let near = |a: [f32; 4], b: [f32; 4]| {
+            a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>().abs() > 0.99999
+        };
+        // At rest it is at rest.
+        let rest = mirror_finger(&rr, &rr, &rl, fr, fl);
+        for j in 0..JOINTS {
+            assert!(near(rest[j], rl[j]), "{j}");
+        }
+        // Bent: every bone's direction is the mirror image of the right one's.
+        let bent: [[f32; 4]; JOINTS] =
+            core::array::from_fn(|j| qmul(rr[j], turn(0.1, 0.9, 0.3, 30.0)));
+        let l = mirror_finger(&bent, &rr, &rl, fr, fl);
+        let (mut a, mut b) = (no, no);
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        for j in 0..JOINTS {
+            a = qmul(a, bent[j]);
+            b = qmul(b, l[j]);
+            let r = rotate(conj(fr), rotate(a, axis));
+            let of = rotate(conj(fl), rotate(b, rotate(conj(own[j]), axis)));
+            assert!(
+                (of - Vec3::new(r.x, r.y, -r.z)).length() < 1.0e-3,
+                "{j} {of:?} {r:?}"
+            );
+        }
     }
 
     #[test]

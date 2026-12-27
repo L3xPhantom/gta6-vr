@@ -577,6 +577,8 @@ const HAND_PLACED: u32 = 0b11;
 const HANDS_STICK: u32 = 1 << 16;
 /// VRH1 flag (host 0.5.40): the left grip is the game's LB (the right stick was pressed with it).
 const HANDS_WHEEL: u32 = 1 << 19;
+/// VRH1 flag (host 0.5.76): the left hand holds the steering wheel (its grip is not told then).
+const HANDS_STEERS: u32 = 1 << 20;
 /// Held this long the view is given up for the wheel: a short press only draws or puts away.
 const WHEEL_AFTER_US: u64 = 250_000;
 
@@ -696,6 +698,11 @@ impl HandsLink {
     /// The left grip is the game's LB now (host 0.5.40): the weapon wheel, once held.
     fn wheel(&self) -> bool {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_WHEEL != 0
+    }
+
+    /// The left hand holds the steering wheel (host 0.5.76).
+    fn steers(&self) -> bool {
+        self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_STEERS != 0
     }
 
     fn read(&mut self, now: u64) -> Option<Hands> {
@@ -2518,6 +2525,10 @@ struct Frame {
     seat_paused: u64,
     /// 0.9.192: how many times the left hand's coming to the wheel was logged.
     wheel_notes: u32,
+    /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
+    /// wheel and had its grip closed at the last look (for the log).
+    left_up: Option<f32>,
+    left_was: [bool; 2],
     /// The cockpit view as the vehicle last said (before any hold), and the old view's frame
     /// held until then while the picture fades.
     cockpit_on: bool,
@@ -2634,7 +2645,7 @@ impl Moving {
 }
 
 /// How many times the left hand's coming to the wheel is logged (car.rs).
-const WHEEL_NOTES: u32 = 12;
+const WHEEL_NOTES: u32 = 40;
 
 /// What the camera rides on, as the timer last saw it.
 #[derive(Clone, Copy, PartialEq)]
@@ -2763,6 +2774,8 @@ impl Frame {
             seat_eye: None,
             seat_paused: 0,
             wheel_notes: 0,
+            left_up: None,
+            left_was: [false; 2],
             cockpit_on: false,
             hold: None,
             car_off: 0.0,
@@ -3858,7 +3871,6 @@ impl Frame {
             .and_then(|h| h.pos[0])
             .zip(pose.filter(|p| p.flags & FLAG_POSITION != 0))
             .zip(self.veh_frame)
-            .filter(|_| t.drives && !vrmenu::is_open())
             .map(|((h, p), b)| {
                 let from_head = [h[0] - p.pos[0], h[1] - p.pos[1], h[2] - p.pos[2]];
                 let v = turn(-self.center_yaw, xr_to_game(from_head)) * self.scales().1;
@@ -3871,6 +3883,10 @@ impl Frame {
                 let axes = unsafe { viper_rt::engine::basis(t.ped) };
                 car::on_seat(b, axes, lean + v)
             });
+        self.left_up = at.map(|v| v.z);
+        self.left_grips(at);
+        let quiet = holster::car_quiet(now_us);
+        let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
         // The game's own hands are on the wheel: they say how far its place goes.
         let eyes = self.applied_off.unwrap_or(t.base);
         let own = pose::own_hands().map(|h| h - eyes);
@@ -3885,6 +3901,47 @@ impl Frame {
                 at.x, at.y, at.z, l.x, l.y, l.z, r.x, r.y, r.z
             ));
         }
+    }
+
+    /// For the log: where the left grip closes in a vehicle, and what it takes there.
+    fn left_grips(&mut self, at: Option<Vec3>) {
+        let steers = self.hands.steers();
+        let closed = holster::car_held(self.left_was[1], self.hands.grip(0).unwrap_or(0.0));
+        let was = core::mem::replace(&mut self.left_was, [steers, closed]);
+        let took = if steers && !was[0] {
+            "the wheel"
+        } else if closed && !was[1] {
+            "the gun"
+        } else {
+            return;
+        };
+        if let Some(at) = at.filter(|_| self.wheel_notes < WHEEL_NOTES) {
+            self.wheel_notes += 1;
+            self.car_say(alloc::format!(
+                "the left grip closed on {took} at ({:.2}, {:.2}, {:.2}) from the eyes",
+                at.x,
+                at.y,
+                at.z
+            ));
+        }
+    }
+
+    /// The left hand for the gun in a vehicle (holster.rs).
+    fn car_hand(&self, now_us: u64, t: Target, hands: Option<Hands>) -> Option<holster::CarHand> {
+        let grip = self.hands.grip(0).filter(|_| !ride::flying(now_us))?;
+        Some(holster::CarHand {
+            grip,
+            trigger: hands.and_then(|h| h.buttons[0]).map_or(0.0, |b| {
+                if b.trigger.is_finite() {
+                    b.trigger
+                } else {
+                    0.0
+                }
+            }),
+            steers: self.hands.steers(),
+            armed: t.armed,
+            up: self.left_up,
+        })
     }
 
     /// The arms' goals for [`pose`]: where each controller is from the headset, put where it is
@@ -3911,7 +3968,7 @@ impl Frame {
             ArmPause::Vehicle => {
                 let hands = self.hands.read(now_us / 1000);
                 self.left_at_wheel(now_us, t, hands, pose);
-                holster::in_car(now_us, self.hands.grip(0).filter(|_| !ride::flying(now_us)));
+                holster::in_car(now_us, self.car_hand(now_us, t, hands));
                 self.arm_paused[0] += 1;
                 pose::set_goals(now_us, [None; 2], [None; 2]);
                 // The arms stay the game's, but the skeleton is still learnt: the head is hidden
@@ -4167,7 +4224,7 @@ impl Frame {
             if t.on_foot {
                 holster::observe(now_us, holster_goals, eyes, grips);
             } else {
-                holster::in_car(now_us, self.hands.grip(0).filter(|_| !ride::flying(now_us)));
+                holster::in_car(now_us, self.car_hand(now_us, t, hands));
             }
         }
         // (0.9.160) In a vehicle the game holds the gun in the left hand (the window's): only that
@@ -5944,7 +6001,10 @@ fn register(m: &mut Mod) {
         f32_setting(m, "holster_size", 1.0, 0.5, 2.0),
     );
     holster::configure_all(bool_setting(m, "instant_draw", false));
-    holster::configure_car(bool_setting(m, "veh_draw", true));
+    holster::configure_car(
+        bool_setting(m, "veh_draw", true),
+        bool_setting(m, "veh_gun_stays", true),
+    );
     viper::log!("vr: settings {}", holster::settings_line());
     // The settings in effect (viper.toml's `[mod]` wins over viper_vr.toml; a value that doesn't
     // read is the default), so a test log says what was tested.

@@ -378,6 +378,7 @@ pub fn settings_line() -> String {
 /// On a hook call with the arms' goals: each hand's wrist goal and the eyes, in the ped's axes
 /// from its origin (as `pose::set_goals` gets them), and each grip.
 pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<f32>; 2]) {
+    CAR_FOOT.store(true, Ordering::Relaxed);
     if !ON.load(Ordering::Relaxed) {
         return;
     }
@@ -427,9 +428,123 @@ static CAR_DRAW: AtomicBool = AtomicBool::new(false);
 static CAR_WANT: AtomicU32 = AtomicU32::new(0);
 /// When the hooks last saw the left grip in a vehicle (us).
 static CAR_SEEN: AtomicU64 = AtomicU64::new(0);
+/// (0.9.193) Setting `veh_gun_stays`: the gun stays out when the grip is let go.
+static CAR_STAYS: AtomicBool = AtomicBool::new(true);
+/// The grip was closed anew: the gun may be tried for again.
+static CAR_AGAIN: AtomicBool = AtomicBool::new(false);
+/// The grip is closed on it.
+static CAR_HELD: AtomicBool = AtomicBool::new(false);
+/// The player was on foot since: a gun in the hand is not one taken in a vehicle.
+static CAR_FOOT: AtomicBool = AtomicBool::new(false);
+/// Asked this many times to put away a gun, it is left (a scene's own).
+const CAR_AWAY_TRIES: u32 = 5;
+/// Let go of and not fired for this long (us), it is put away.
+const CAR_IDLE_US: u64 = 20_000_000;
+/// The trigger counts as used from this (0 to 1).
+const CAR_PULLED: f32 = 0.2;
+/// The gun is let go of in the lap or at the hip below this from the eyes (m), once it was above
+/// the other.
+const CAR_LAP_M: f32 = -0.52;
+const CAR_UP_M: f32 = -0.42;
+/// With the gun out, the hand takes the wheel only this long (us) after its last use.
+const CAR_QUIET_US: u64 = 1_000_000;
+static CAR_FIRED: AtomicU64 = AtomicU64::new(0);
 
-pub fn configure_car(on: bool) {
+pub fn configure_car(on: bool, stays: bool) {
     CAR_DRAW.store(on, Ordering::Relaxed);
+    CAR_STAYS.store(stays, Ordering::Relaxed);
+}
+
+/// The left hand in a vehicle, on one hook call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CarHand {
+    pub grip: f32,
+    pub trigger: f32,
+    /// It holds the steering wheel (the host's word; its grip is not told then).
+    pub steers: bool,
+    /// A gun is in the hands.
+    pub armed: bool,
+    /// How far it is above the seat's eye point (m), if known.
+    pub up: Option<f32>,
+}
+
+/// What [`car_step`] remembers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CarGun {
+    /// As [`CAR_WANT`].
+    want: u32,
+    held: bool,
+    steers: bool,
+    /// The gun was raised since it was asked for.
+    raised: bool,
+    /// When the hand last held it or fired it (us).
+    used: u64,
+}
+
+impl CarGun {
+    const NEW: CarGun = CarGun {
+        want: 0,
+        held: false,
+        steers: false,
+        raised: false,
+        used: 0,
+    };
+}
+
+struct CarCell {
+    busy: AtomicBool,
+    v: core::cell::UnsafeCell<CarGun>,
+}
+// SAFETY: the value is only touched with `busy` held.
+unsafe impl Sync for CarCell {}
+static CAR: CarCell = CarCell {
+    busy: AtomicBool::new(false),
+    v: core::cell::UnsafeCell::new(CarGun::NEW),
+};
+
+/// After a gap (the pause menu, a hitch) or on getting in, `s` being what was known before it: a gun
+/// taken here that is still in the hand (`ours`) is still this one's to put away.
+fn car_again(s: CarGun, hand: CarHand, ours: bool, now: u64) -> CarGun {
+    CarGun {
+        want: u32::from(ours),
+        held: hand.grip >= GRIP_OFF,
+        steers: hand.steers,
+        raised: ours && s.raised,
+        used: now,
+    }
+}
+
+/// The gun in a vehicle, one look on. The grip closed takes it in the hand. It stays there when the
+/// grip is let go (taps on a real Quest, 2026-12-27: it went away before it could be fired),
+/// until the hand takes the wheel, lets go of it in the lap, or does nothing with it for a while.
+/// Without `stays` letting go puts it away, as before.
+fn car_step(mut s: CarGun, hand: CarHand, stays: bool, now: u64) -> CarGun {
+    let held = car_held(s.held, hand.grip);
+    let up = hand.up.filter(|u| u.is_finite());
+    if held && !s.held {
+        s.raised &= s.want == 1;
+        s.want = 1;
+    }
+    if held || hand.trigger > CAR_PULLED {
+        s.used = now;
+    }
+    s.raised |= up.is_some_and(|u| u > CAR_UP_M);
+    let let_go = s.held && !held;
+    let lap = s.raised && up.is_some_and(|u| u < CAR_LAP_M);
+    let idle = stays && !held && now.saturating_sub(s.used) > CAR_IDLE_US;
+    // (A gun brought in from the street too: the hand is the wheel's now.)
+    let to_wheel = hand.steers && !s.steers;
+    if to_wheel || (s.want == 1 && ((let_go && (!stays || lap)) || idle)) {
+        s.want = 2;
+    }
+    s.held = held;
+    s.steers = hand.steers;
+    s
+}
+
+/// Whether the left hand did not just fire: with the gun out it may take the wheel.
+pub fn car_quiet(now_us: u64) -> bool {
+    now_us.saturating_sub(CAR_FIRED.load(Ordering::Relaxed)) > CAR_QUIET_US
 }
 
 /// The grip held (`was`: before this look), with a gap so it does not flicker.
@@ -437,26 +552,38 @@ pub fn car_held(was: bool, grip: f32) -> bool {
     grip >= if was { GRIP_OFF } else { GRIP_ON }
 }
 
-/// On a hook call with the player in a vehicle: the left grip takes the sidearm in the hand and
-/// letting go puts it away. The body's holsters rest there (the hands are at the wheel).
-pub fn in_car(now_us: u64, grip: Option<f32>) {
+/// On a hook call with the player in a vehicle: the left grip takes the sidearm in the hand
+/// ([`car_step`]). The body's holsters rest there (the hands are at the wheel).
+pub fn in_car(now_us: u64, hand: Option<CarHand>) {
     clear();
     if !CAR_DRAW.load(Ordering::Relaxed) {
         return;
     }
-    let Some(grip) = grip else { return };
-    let was = CAR_WANT.load(Ordering::Relaxed);
-    let held = car_held(was == 1, grip);
-    // A grip never pressed in this vehicle asks for nothing (a scene's own gun is left alone).
-    let want = if held {
-        1
-    } else if was == 1 {
-        2
-    } else {
-        was
-    };
-    CAR_WANT.store(want, Ordering::Relaxed);
+    let Some(hand) = hand else { return };
+    if hand.trigger > CAR_PULLED {
+        CAR_FIRED.store(now_us, Ordering::Relaxed);
+    }
+    if CAR.busy.swap(true, Ordering::Acquire) {
+        return;
+    }
+    // SAFETY: `busy` held.
+    let s = unsafe { &mut *CAR.v.get() };
+    // The home thread is done with it, or forgot it (out of the vehicle, VR off). A grip never
+    // pressed in this vehicle asks for nothing (a scene's own gun is left alone).
+    let ours = s.want == 1 && hand.armed && !CAR_FOOT.swap(false, Ordering::Relaxed);
+    s.want = CAR_WANT.load(Ordering::Relaxed);
+    if now_us.saturating_sub(CAR_SEEN.load(Ordering::Relaxed)) > STALE_US {
+        *s = car_again(*s, hand, ours, now_us);
+    }
+    let was = s.held;
+    *s = car_step(*s, hand, CAR_STAYS.load(Ordering::Relaxed), now_us);
+    if s.held && !was {
+        CAR_AGAIN.store(true, Ordering::Relaxed);
+    }
+    CAR_WANT.store(s.want, Ordering::Relaxed);
+    CAR_HELD.store(s.held, Ordering::Relaxed);
     CAR_SEEN.store(now_us, Ordering::Relaxed);
+    CAR.busy.store(false, Ordering::Release);
 }
 
 /// Whether the left grip holds the gun in a vehicle now.
@@ -542,6 +669,9 @@ struct Home {
     car_next: u64,
     /// Until when a gun the game brings out after the grip is let go is put away too.
     car_away_us: u64,
+    /// Put-aways asked for in a row, and whether the gun asked for came to the hand.
+    car_aways: u32,
+    car_had: bool,
 }
 
 static HOME: Cell<Home> = Cell::new(Home {
@@ -560,6 +690,8 @@ static HOME: Cell<Home> = Cell::new(Home {
     car_tries: 0,
     car_next: 0,
     car_away_us: 0,
+    car_aways: 0,
+    car_had: false,
 });
 
 /// For the diag line.
@@ -869,21 +1001,34 @@ mod game {
                 if held == 0 {
                     if now_us > h.car_away_us {
                         h.car_away_us = 0;
+                        h.car_aways = 0;
                         CAR_WANT.store(0, Ordering::Relaxed);
                     }
                     return None;
+                }
+                h.car_aways += 1;
+                if h.car_aways >= CAR_AWAY_TRIES {
+                    CAR_WANT.store(0, Ordering::Relaxed);
+                    h.car_away_us = 0;
+                    h.car_aways = 0;
                 }
                 h.car_next = now_us + 1_000_000;
                 h.quiet_until = now_us + 2_500_000;
                 h.seen = 0;
                 let r = me.holster_weapon();
                 return Some(alloc::format!(
-                    "vr car gun: grip let go: {} put away -> {r:?}",
+                    "vr car gun: let go, or the hand took the wheel: {} put away -> {r:?}",
                     name_of(h, held)
                 ));
             }
             h.car_away_us = 0;
+            h.car_aways = 0;
+            if CAR_AGAIN.swap(false, Ordering::Relaxed) {
+                h.car_tries = 0;
+                h.car_had = false;
+            }
             if held != 0 {
+                h.car_had = true;
                 if h.car_tries != 0 {
                     let line = alloc::format!(
                         "vr car gun: {} in the hand after {} tries",
@@ -895,7 +1040,9 @@ mod game {
                 }
                 return None;
             }
-            if h.car_tries >= 3 {
+            // With the grip open, a gun that was in the hand and left it went by the player's or the
+            // game's own doing: not brought back.
+            if h.car_tries >= 3 || (h.car_had && !CAR_HELD.load(Ordering::Relaxed)) {
                 return None;
             }
             // SAFETY: the local player's ped, on the home thread.
@@ -1274,6 +1421,70 @@ mod tests {
             [0; 5],
         );
         assert_eq!(s, [9, 0, 7, 8, 0]);
+    }
+
+    #[test]
+    fn the_gun_stays_out_in_a_car_until_the_hand_does_something_else() {
+        const S: u64 = 1_000_000;
+        let hand = |grip: f32, up: f32| CarHand {
+            grip,
+            up: Some(up),
+            ..CarHand::default()
+        };
+        // A tap by the window: it comes out and stays.
+        let mut s = car_step(CarGun::NEW, hand(1.0, -0.2), true, S);
+        assert_eq!(s.want, 1);
+        s = car_step(s, hand(0.0, -0.2), true, S + S / 10);
+        assert_eq!(s.want, 1);
+        // Fired after a while: the wait begins anew. Then nothing for long: away.
+        let fired = CarHand {
+            trigger: 1.0,
+            ..hand(0.0, -0.2)
+        };
+        s = car_step(s, fired, true, 15 * S);
+        s = car_step(s, hand(0.0, -0.2), true, 30 * S);
+        assert_eq!(s.want, 1);
+        assert_eq!(car_step(s, hand(0.0, -0.2), true, 36 * S).want, 2);
+        // Held all along it does not tire.
+        let held = car_step(s, hand(1.0, -0.2), true, 31 * S);
+        assert_eq!(car_step(held, hand(1.0, -0.2), true, 90 * S).want, 1);
+        // The hand takes the wheel: away, once.
+        let wheel = CarHand {
+            steers: true,
+            ..CarHand::default()
+        };
+        let w = car_step(s, wheel, true, 31 * S);
+        assert_eq!(w.want, 2);
+        assert_eq!(
+            car_step(CarGun { want: 0, ..w }, wheel, true, 32 * S).want,
+            0
+        );
+        // Let go in the lap: away; drawn there with a tap it stays.
+        let mut l = car_step(CarGun::NEW, hand(1.0, -0.7), true, S);
+        assert_eq!(car_step(l, hand(0.0, -0.7), true, S + 1).want, 1);
+        l = car_step(l, hand(1.0, -0.2), true, 2 * S);
+        l = car_step(l, hand(1.0, -0.7), true, 3 * S);
+        assert_eq!(car_step(l, hand(0.0, -0.7), true, 4 * S).want, 2);
+        // Drawn with a tap, brought down open, then the grip closed and let go there: away.
+        let mut d = car_step(CarGun::NEW, hand(1.0, -0.2), true, S);
+        for (grip, up) in [(0.0, -0.2), (0.0, -0.7), (1.0, -0.7)] {
+            d = car_step(d, hand(grip, up), true, 2 * S);
+            assert_eq!(d.want, 1);
+        }
+        assert_eq!(car_step(d, hand(0.0, -0.7), true, 3 * S).want, 2);
+        // After the pause menu it is still ours: with the grip held through it, letting go still
+        // puts it away without the setting; open, it tires. Not ours: nothing is asked for.
+        let p = car_again(d, hand(1.0, -0.2), true, 50 * S);
+        assert_eq!(car_step(p, hand(0.0, -0.2), false, 51 * S).want, 2);
+        let p = car_again(d, hand(0.0, -0.2), true, 50 * S);
+        assert_eq!(car_step(p, hand(0.0, -0.2), true, 60 * S).want, 1);
+        assert_eq!(car_step(p, hand(0.0, -0.2), true, 71 * S).want, 2);
+        assert_eq!(car_again(d, hand(1.0, -0.2), false, 50 * S).want, 0);
+        // As before without the setting.
+        let o = car_step(CarGun::NEW, hand(1.0, -0.2), false, S);
+        assert_eq!(car_step(o, hand(0.0, -0.2), false, S + 1).want, 2);
+        // Never pressed: nothing is asked for.
+        assert_eq!(car_step(CarGun::NEW, hand(0.0, -0.2), true, 60 * S).want, 0);
     }
 
     #[test]
