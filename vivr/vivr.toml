@@ -73,8 +73,9 @@ sharp = true
 holster_instant = false
 instant_draw = false
 # In a car: the left grip draws your gun. It stays in the hand when you let go of the grip, and
-# goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for 20 s
-# (veh_gun_stays = false: it goes away as soon as you let go).
+# goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for a
+# while (20 s; the game itself takes it after some 15).
+# veh_gun_stays = false: it goes away as soon as you let go.
 veh_draw = true
 veh_gun_stays = true
 veh_hold_body = true
