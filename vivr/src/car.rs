@@ -427,6 +427,11 @@ impl Track {
             || (self.changed_us != 0 && now_us.saturating_sub(self.changed_us) < FOLLOW_US)
     }
 
+    /// The game has a seat for the ped to change to.
+    pub fn seat_pending(&self) -> bool {
+        is_pending(self.pending)
+    }
+
     /// Seated long enough, nothing pending: the headset's place can be the seat's zero.
     pub fn settled(&self, now_us: u64) -> bool {
         self.settled_since != 0 && now_us.saturating_sub(self.settled_since) >= SEAT_SETTLE_US

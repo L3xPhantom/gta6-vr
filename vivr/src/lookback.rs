@@ -44,6 +44,9 @@ pub fn body_rate(left: f32, always: f32) -> f32 {
 const OWN_RATE: f32 = 2.0;
 const OWN_DEAD: f32 = 0.15;
 
+/// No look back for this long (us) after Y, and not until the stick has been let go of.
+pub const DOOR_US: u64 = 1_500_000;
+
 /// The left grip open: less than what the host takes for held.
 pub const LEFT_OPEN: f32 = 0.35;
 

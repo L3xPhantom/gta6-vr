@@ -2556,6 +2556,8 @@ struct Frame {
     /// for it.
     duck_held_us: u64,
     duck_until_us: u64,
+    /// When (us) Y was last down, which gets the player in or out of a vehicle.
+    door_us: u64,
     /// The eyes held before a wall (wall.rs): the picture's move, the same in the ped's axes for
     /// the hands, and when it was last done (us).
     wall: wall::Hold,
@@ -2827,6 +2829,7 @@ impl Frame {
             ducking: false,
             duck_held_us: 0,
             duck_until_us: 0,
+            door_us: 0,
             wall: wall::Hold::NEW,
             wall_ped: Vec3::new(0.0, 0.0, 0.0),
             wall_us: 0,
@@ -3530,6 +3533,11 @@ impl Frame {
         let flies = self.ride == ride::Ride::Flying;
         // The right stick pulled back (lookback.rs): behind the vehicle while it is held, or the
         // player turned round on foot.
+        // Y gets in and out: from then on the body is on its way (the game tells of a seat to be
+        // left only once it is), and the open neck would come through a view that looks back.
+        if self.hands.pressed(0) & fingers::BTN_FACE2 != 0 {
+            self.door_us = now_us.max(1);
+        }
         let stick = self
             .may_look_back(
                 now_us,
@@ -3539,8 +3547,6 @@ impl Frame {
             .then(|| self.hands.right_stick_both(now_us / 1000))
             .flatten();
         let (held, pulled) = self.pull.step(stick);
-        // (Getting out, or to another seat, the view is ahead again: the body moves out through where
-        // the picture is from, and the open neck was in view.)
         let back = held && veh_frame.is_some() && !self.car.following(now_us);
         if back && !self.back {
             self.car_say(String::from("looking back (right stick)"));
@@ -4846,6 +4852,8 @@ impl Frame {
         };
         lookback::on()
             && headset
+            && (self.door_us == 0 || now_us.saturating_sub(self.door_us) >= lookback::DOOR_US)
+            && !self.car.seat_pending()
             && !self.config.larpvr_view
             && self.wheel == wheel::Phase::Off
             // (The host's word comes before the wheel is seen to open; the markers' too.)
