@@ -568,13 +568,19 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         [loop]
 #endif
         for (int look = hole ? 0 : 1; look < 2; look++) {
-            float need = max(far_z * 1.05, hole && look == 1 ? 0.0005 : 0.01);
-            int found = -1;
+            // (Within an arm's reach before anything else: between the gun and what is far there can be a
+            // truck, whose edge is a step too.)
+            float need = max(far_z * 1.05, near_plane / 1.2);
+            float less = max(far_z * 1.05, hole ? (look == 1 ? 0.0005 : 1) : 0.01);
+            int found = -1, other = -1;
             [loop] for (int i = hole ? -1 : 0; i < 11; i++) {
                 int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
                 if (x < 0 || x >= width) break;
-                if (made_z(int2(x, p.y)) > need) { found = x; break; }
+                float there = made_z(int2(x, p.y));
+                if (there > (hole && look == 1 ? less : need)) { found = x; break; }
+                if (other < 0 && there > less) other = x;
             }
+            if (found < 0) found = other;
             if (found == before) break;
             before = found;
             [branch] if (found >= 0) {
@@ -645,6 +651,17 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         float t = float(c) / float(c + abs(hi - p.x));
                         result[p] = show(lerp(frame_at(o), frame_at(int2(hi, p.y)), t), float3(1, 1, 1));
                         return;
+                    }
+                    // All still, the gun and what is behind it: this eye's own last picture is what it sees
+                    // now too. (The sight's glass has no depth: drawn from the frame it would be cut.)
+                    float2 m = moved(p);
+                    float2 o = pf + m;
+                    if (all(abs(near_way - m) < 0.75) && in_old(o)) {
+                        float d = old_z(o);
+                        if (abs(d - z) < 0.04 * z + 1e-5 || (d > near_z * 0.4 && d < near_z * 1.1)) {
+                            result[p] = show(old_at(o), float3(0.3, 1, 0.8));
+                            return;
+                        }
                     }
                 }
             }
