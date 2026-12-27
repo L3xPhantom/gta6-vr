@@ -489,8 +489,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // (In a hole: what is within reach of the hand first. A crack in the ground beside a gun is as
         // much of the gun's side as the ground there.)
         int before = -1;
-        [loop] for (int pass = hole ? 0 : 1; pass < 2; pass++) {
-            float need = max(far_z * 1.05, hole && pass == 1 ? 0.0005 : 0.01);
+        [loop] for (int look = hole ? 0 : 1; look < 2; look++) {
+            float need = max(far_z * 1.05, hole && look == 1 ? 0.0005 : 0.01);
             int found = -1;
             [loop] for (int i = hole ? -1 : 0; i < 8; i++) {
                 int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
