@@ -68,10 +68,16 @@ static HELD_OPEN: AtomicBool = AtomicBool::new(false);
 static NOT_OPEN: AtomicU64 = AtomicU64::new(0);
 static NOT_OPEN_LINES: AtomicU32 = AtomicU32::new(0);
 const HELD_LONG_US: u64 = 300_000;
+/// The wheel may still come this long after: the host takes the grip from the hand as it asks for it.
+const COMES_US: u64 = 1_200_000;
+static NOT_OPEN_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Every hook call: the left grip and the VRG1 flags told.
 pub fn watch(now_us: u64, grip: f32, flags: u32) {
     let since = HELD_US.load(Ordering::Relaxed);
+    if flags & GAME_WHEEL != 0 {
+        NOT_OPEN.store(0, Ordering::Relaxed);
+    }
     if grip >= if since == 0 { 0.6 } else { 0.35 } {
         if since == 0 {
             HELD_US.store(now_us.max(1), Ordering::Relaxed);
@@ -85,8 +91,11 @@ pub fn watch(now_us: u64, grip: f32, flags: u32) {
     } else if since != 0 {
         HELD_US.store(0, Ordering::Relaxed);
         let long = now_us.saturating_sub(since);
-        if long >= HELD_LONG_US && !HELD_OPEN.load(Ordering::Relaxed) {
+        // (Holding the gun or a magazine: as it should be, and it would fill the log.)
+        let gun = HELD_FLAGS.load(Ordering::Relaxed) & 1 << 27 != 0;
+        if long >= HELD_LONG_US && !gun && !HELD_OPEN.load(Ordering::Relaxed) {
             let ms = (long / 1000).min(0xFFFF_FFFF);
+            NOT_OPEN_AT.store(now_us, Ordering::Relaxed);
             NOT_OPEN.store(
                 ms << 32 | u64::from(HELD_FLAGS.load(Ordering::Relaxed)),
                 Ordering::Relaxed,
@@ -96,7 +105,10 @@ pub fn watch(now_us: u64, grip: f32, flags: u32) {
 }
 
 /// Home thread: the line for the last such grip (the first 60).
-pub fn not_open() -> Option<alloc::string::String> {
+pub fn not_open(now_us: u64) -> Option<alloc::string::String> {
+    if now_us.saturating_sub(NOT_OPEN_AT.load(Ordering::Relaxed)) < COMES_US {
+        return None;
+    }
     let v = NOT_OPEN.swap(0, Ordering::Relaxed);
     if v == 0 || NOT_OPEN_LINES.fetch_add(1, Ordering::Relaxed) >= 60 {
         return None;
@@ -109,7 +121,6 @@ pub fn not_open() -> Option<alloc::string::String> {
         (1 << 10, " the phone;"),
         (1 << 12, " using something;"),
         (1 << 15, " the parachute;"),
-        (1 << 27, " the hand at the gun or with a magazine;"),
         (1 << 28, " at the belt or the pocket;"),
     ] {
         if f & bit != 0 {

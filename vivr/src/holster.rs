@@ -1331,7 +1331,7 @@ pub fn start(g: &viper::Game<'_>) {
         if let Some(line) = run(g, viper_rt::sys::now_us()) {
             viper::log!("{line}");
         }
-        if let Some(line) = crate::wheel::not_open() {
+        if let Some(line) = crate::wheel::not_open(viper_rt::sys::now_us()) {
             viper::log!("{line}");
         }
         Ok(viper::Flow::Continue)

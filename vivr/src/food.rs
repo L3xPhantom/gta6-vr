@@ -195,7 +195,7 @@ const LOOK_US: u64 = 2_000_000;
 /// The hand closed in the pocket takes something out once it is this much nearer to the mouth (m)
 /// within this long (us); else that grip is the weapon wheel's.
 const PULL_M: f32 = 0.06;
-const PULL_US: u64 = 450_000;
+const PULL_US: u64 = 350_000;
 const STALE_US: u64 = 400_000;
 const CLOSED: f32 = 0.6;
 const OPEN: f32 = 0.35;
