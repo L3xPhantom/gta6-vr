@@ -3544,6 +3544,10 @@ impl Frame {
             self.car_say(String::from("looking back (right stick)"));
         }
         self.back = back;
+        lookback::set_beside(
+            back && !flies && self.target.is_some_and(|t| !t.on_foot && t.cabin),
+            now_us,
+        );
         let make = |off: f32| {
             let vf = veh_frame.map(|b| {
                 if flies {
@@ -8516,7 +8520,15 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         cfg.rt_ab_rounds,
         viper_rt::sys::now_us(),
     );
-    if should_hide_body(cfg.hide_body, cfg.hide_on_fall, lost_screen, fallen) {
+    // Nor the driver's body in the look back from between the seats: turned to it, the player would
+    // see their own open neck from beside it.
+    let from_beside = in_vehicle && lookback::beside(viper_rt::sys::now_us());
+    if should_hide_body(
+        cfg.hide_body || from_beside,
+        cfg.hide_on_fall,
+        lost_screen,
+        fallen,
+    ) {
         hide_player_now(g, shared);
     } else {
         show_player(g, shared);

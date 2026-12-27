@@ -10,7 +10,7 @@
 //! The stick must come from its middle and go straight back: a push to a side that slips down is
 //! the turn it was.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use viper_rt::math::Vec3;
 
@@ -148,6 +148,21 @@ pub fn place(from_middle: f32, cabin: bool, flies: bool) -> Vec3 {
     }
 }
 
+/// When (us) the picture was last drawn from beside the player's own body (0: it is not now).
+static BESIDE_US: AtomicU64 = AtomicU64::new(0);
+const BESIDE_FRESH_US: u64 = 300_000;
+
+/// Every frame, from the hook.
+pub fn set_beside(on: bool, now_us: u64) {
+    BESIDE_US.store(if on { now_us.max(1) } else { 0 }, Ordering::Relaxed);
+}
+
+/// For the script: the body is not to be drawn, as the picture is from beside it.
+pub fn beside(now_us: u64) -> bool {
+    let at = BESIDE_US.load(Ordering::Relaxed);
+    at != 0 && now_us.saturating_sub(at) < BESIDE_FRESH_US
+}
+
 /// Tried in the game (0.9.197): with less, the character's clothes or the gun on its back are in the
 /// picture; with 0.40 in an aircraft the eyes are inside a helicopter's seat.
 const NECK_M: f32 = 0.30;
@@ -235,6 +250,14 @@ mod tests {
         assert_eq!(t.step(0.9, 0.5, 0.1), -0.5);
         assert_eq!(t.step(0.9, 0.5, 0.1), 0.0);
         assert_eq!(t.step(f32::NAN, 0.5, 0.1), 0.0);
+    }
+
+    #[test]
+    fn the_body_is_drawn_again_when_the_look_back_ends_or_stalls() {
+        set_beside(true, 1_000);
+        assert!(beside(2_000) && !beside(1_000 + BESIDE_FRESH_US));
+        set_beside(false, 2_000);
+        assert!(!beside(2_000));
     }
 
     #[test]
