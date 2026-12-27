@@ -500,6 +500,28 @@ bool could_be(int2 p, float z) {
     return most > z * 0.85;
 }
 
+// The hand and what it holds, that went far and turned: each part went its own way, and what the frame
+// does not show of it (a gun's rail behind the thumb) goes on from a part close to it that it does show,
+// with no step between them in the last picture. The place there (below 0: none).
+static const int2 CLOSE[14] = {int2(0, -3), int2(0, 3), int2(0, -8), int2(0, 8), int2(0, -16), int2(0, 16), int2(0, -28),
+                               int2(0, 28), int2(0, -44), int2(0, 44), int2(-8, 0), int2(8, 0), int2(-24, 0), int2(24, 0)};
+float2 carried(int2 p, float floor_z) {
+    float2 found = -1;
+    [loop] for (int i = 0; i < 14 && found.x < 0; i++) {
+        int2 c = p + CLOSE[i];
+        if (any(c < 0) || any(c >= int2(size))) continue;
+        float cz = made_z(c);
+        if (cz < near_plane / 1.5 || cz < floor_z) continue;
+        float2 m = moved(c), turn = with_head(float2(p), 0);
+        if (all(abs(m - turn) <= 12) || all(abs(m) <= 12)) continue;
+        float2 o = float2(p) + m;
+        if (!in_old(o)) continue;
+        float there = old_z(o);
+        if (abs(there - cz) < 0.15 * cz && could_be(p, there) && goes_on(float2(c) + m, o, cz, max(floor_z, cz * 0.7), 0.9)) found = o;
+    }
+    return found;
+}
+
 // Made into two passes, with HOLES (where nothing landed) and without it: the many points where
 // something did are not slowed down by what only the others need. (The whole of it in the pass itself,
 // not in a function they share: the Windows compiler loses a `return` out of two loops there.)
@@ -538,6 +560,14 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // A crack in one thing: what is at both sides of it (below, if it is not a near thing's side).
         crack = other_x >= 0 && abs(toward - away) <= 4
              && abs(made_z(int2(other_x, p.y)) - far_z) <= 0.1 * far_z + 1e-5;
+    }
+
+    [branch] if (hole && !crack && (flags & 1)) {
+        float2 o = carried(p, max(far_z * 1.12, near_plane / 1.5));
+        if (o.x >= 0) {
+            result[p] = show(old_at(o), float3(1, 0.3, 0.6));
+            return;
+        }
     }
 
     // What is at both sides of the hole moved as one (all of it stood still, or it is one thing):
@@ -745,6 +775,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                             if (in_old(q)) q = pf + near_way + slope * (max(old_z(q), behind_z) - near_z);
                         }
                         if (any(abs(q - last) > 3) || !in_old(q)) near_z = -1;
+                        // (Just at its old edge it can hold still too: a thread, along where the hand was.)
+                        else if (hole && old_range(q).x < behind_z) near_z = -1;
                     }
                     // (If it moved as what is behind it did, the place is sure, and a finger before a gun
                     // is a step that can be taken.)
