@@ -396,6 +396,13 @@ impl Track {
         line
     }
 
+    /// The game stood still (its menu) while the ped was getting in or out: the head is followed
+    /// from now on for as long as after a change.
+    pub fn again(&mut self, now_us: u64) {
+        self.changed_us = now_us.max(1);
+        self.follow = None;
+    }
+
     /// The picture follows the head bone now (a moment after getting in or out, or while a seat
     /// change is pending).
     pub fn following(&self, now_us: u64) -> bool {
@@ -518,6 +525,17 @@ mod tests {
         left_hand(rim, Place::CAR, 1_600_000);
         left_hand(None, Place::CAR, 1_620_000);
         assert_eq!(flags(1_620_000), 0);
+    }
+
+    #[test]
+    fn a_menu_while_getting_in_does_not_use_up_the_following() {
+        let mut t = Track::NEW;
+        t.step(false, None, 1_000_000);
+        t.step(true, None, 2_000_000);
+        assert!(t.following(2_900_000) && !t.following(8_000_000));
+        t.again(8_000_000);
+        t.step(true, None, 8_020_000);
+        assert!(t.following(8_000_000 + FOLLOW_US - 1) && !t.following(8_000_000 + FOLLOW_US));
     }
 
     #[test]

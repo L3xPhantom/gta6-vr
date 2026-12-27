@@ -2513,6 +2513,9 @@ struct Frame {
     /// 0.9.192: the seat's eye point as it was when the game's menu took the screen, and the
     /// vehicle it is for: the view goes on from there (it was taken anew from the animated head).
     seat_eye: Option<(usize, lead::EyePoint)>,
+    /// 0.9.192: that menu came while still getting in (the picture followed the head): the game
+    /// stood still meanwhile, and the following starts again after it.
+    seat_again: bool,
     /// 0.9.192: how many times the left hand's coming to the wheel was logged.
     wheel_notes: u32,
     /// The cockpit view as the vehicle last said (before any hold), and the old view's frame
@@ -2758,6 +2761,7 @@ impl Frame {
             car_following: false,
             car_note: None,
             seat_eye: None,
+            seat_again: false,
             wheel_notes: 0,
             cockpit_on: false,
             hold: None,
@@ -2817,6 +2821,7 @@ impl Frame {
     /// Takes the camera away from the per-call update: once this returns, no hook call touches it.
     fn unpublish(&mut self) {
         self.seat_eye = None;
+        self.seat_again = false;
         self.target = None;
         self.applied_off = None;
         self.cam_off = None;
@@ -7793,9 +7798,11 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         let Some(lost) = FRAME.with(|f| {
             // (Not while getting in: the eye point is still the one on foot.)
             let sat = f.ride_veh != 0 && !f.car_following;
+            let again = f.ride_veh != 0 && f.car_following;
             let seat = f.eye.kept().filter(|_| sat).map(|e| (f.ride_veh, e));
             f.unpublish();
             f.seat_eye = seat;
+            f.seat_again = again;
             f.lost.take()
         }) else {
             shared.borrow_mut().wheel = false;
@@ -7825,7 +7832,12 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         return Ok(Flow::Continue);
     }
     if was {
-        FRAME.with(|f| f.steady_resume = true);
+        FRAME.with(|f| {
+            f.steady_resume = true;
+            if core::mem::take(&mut f.seat_again) {
+                f.car.again(viper_rt::sys::now_us());
+            }
+        });
         viper::log!("vr: the menu or the weapon wheel is closed: the VR view goes on");
     }
     let Ok(me) = g.player() else {
