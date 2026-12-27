@@ -394,7 +394,7 @@ impl Mapper {
         self.stick_taken
     }
 
-    /// (0.5.81) Down is held on the direction pad: the radar, or held on, the big map.
+    /// (0.5.82) Down is held on the direction pad: the radar, or held on, the big map.
     pub fn map_held(&self) -> bool {
         self.dpad == DPAD_DOWN
     }

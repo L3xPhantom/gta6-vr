@@ -42,7 +42,7 @@ pub(crate) const HANDS_WHEEL: u32 = 1 << 19;
 /// VRH1 flag (0.5.77, vivr 0.9.193): the left hand holds the steering wheel (wheel.rs), and its
 /// grip is not told: the mod puts away the gun it had.
 pub(crate) const HANDS_STEERS: u32 = 1 << 20;
-/// VRH1 flag (0.5.81, vivr 0.9.196): down is held on the direction pad (the right stick, pressed):
+/// VRH1 flag (0.5.82, vivr 0.9.196): down is held on the direction pad (the right stick, pressed):
 /// the game's big map, which it draws whole only without a script camera on the screen.
 pub(crate) const HANDS_MAP: u32 = 1 << 21;
 /// A hand's buttons (hand+36): pressed A or X, B or Y, the stick, the menu (left only); touched

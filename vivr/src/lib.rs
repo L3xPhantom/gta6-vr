@@ -580,7 +580,7 @@ const HANDS_STICK: u32 = 1 << 16;
 const HANDS_WHEEL: u32 = 1 << 19;
 /// VRH1 flag (host 0.5.77): the left hand holds the steering wheel (its grip is not told then).
 const HANDS_STEERS: u32 = 1 << 20;
-/// VRH1 flag (host 0.5.81): the direction pad is held down: the game shows its big map.
+/// VRH1 flag (host 0.5.82): the direction pad is held down: the game shows its big map.
 const HANDS_MAP: u32 = 1 << 21;
 /// Held this long the view is given up for the wheel: a short press only draws or puts away.
 const WHEEL_AFTER_US: u64 = 250_000;
@@ -703,7 +703,7 @@ impl HandsLink {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_WHEEL != 0
     }
 
-    /// Down is held on the direction pad (host 0.5.81): the big map over the picture, once held.
+    /// Down is held on the direction pad (host 0.5.82): the big map over the picture, once held.
     fn map(&self) -> bool {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_MAP != 0
     }
