@@ -416,9 +416,21 @@ bool past_border(int x, float z) {
     return at < 0 || at > size.x - 1.0;
 }
 
-// One point of the made picture. `hole`: nothing landed there (known when the shader is made, so that
-// the many points where something did are not slowed down by what only the others need).
-void make(int2 p, float z, bool hole) {
+// Made into two passes, with HOLES (where nothing landed) and without it: the many points where
+// something did are not slowed down by what only the others need. (The whole of it in the pass itself,
+// not in a function they share: the Windows compiler loses a `return` out of two loops there.)
+#ifdef HOLES
+static const bool hole = true;
+#else
+static const bool hole = false;
+#endif
+
+[numthreads(8, 8, 1)]
+void fill_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int2 p = int2(id.xy);
+    float z = made_z(p);
+    if ((z < 0) != hole) return;
     float2 pf = float2(p);
     int width = int(size.x);
     // The made eye sees more of this side of near things than the frame does: they are looked
@@ -791,18 +803,4 @@ void make(int2 p, float z, bool hole) {
         m = far_x;
     }
     result[p] = show(frame_at(int2(m, p.y)), float3(1, 0, 0));
-}
-
-[numthreads(8, 8, 1)]
-void fill_cs(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= size)) return;
-    float z = made_z(int2(id.xy));
-    [branch] if (z >= 0) make(int2(id.xy), z, false);
-}
-
-[numthreads(8, 8, 1)]
-void holes_cs(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= size)) return;
-    float z = made_z(int2(id.xy));
-    [branch] if (z < 0) make(int2(id.xy), z, true);
 }

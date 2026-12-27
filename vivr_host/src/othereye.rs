@@ -65,12 +65,13 @@ const READ: usize = 9;
 const WRITTEN: usize = 5;
 /// Ours: guide, way, shaped, landed, and the picture (in the order of u0 to u4).
 const OURS: usize = 5;
-const PASSES: [PCSTR; 5] = [
-    s!("guide_cs"),
-    s!("edges_cs"),
-    s!("scatter_cs"),
-    s!("fill_cs"),
-    s!("holes_cs"),
+/// The passes, and what goes before the shader's text for each.
+const PASSES: [(PCSTR, &str); 5] = [
+    (s!("guide_cs"), ""),
+    (s!("edges_cs"), ""),
+    (s!("scatter_cs"), ""),
+    (s!("fill_cs"), ""),
+    (s!("fill_cs"), "#define HOLES\n"),
 ];
 
 /// The state textures are read in here.
@@ -417,8 +418,8 @@ impl Gpu {
         };
         let root = render::serialize_root(&device, &desc)?;
         let mut passes = Vec::new();
-        for entry in PASSES {
-            let code = render::compile(SHADER, entry, s!("cs_5_0"))?;
+        for (entry, before) in PASSES {
+            let code = render::compile(&format!("{before}{SHADER}"), entry, s!("cs_5_0"))?;
             let pso: ID3D12PipelineState = device
                 .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     // SAFETY: a copy of the pointer without a reference of its own, never dropped.
