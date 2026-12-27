@@ -314,9 +314,9 @@ float drawn_out(int s, int y) {
 
 // The first point to a side where something landed; -1: none.
 int side_of(int2 p, int dir) {
-    static const int STEPS[18] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448, 700, 950};
+    static const int STEPS[20] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 160, 256, 448, 700, 950, 1250, 1600};
     int before = 0;
-    [loop] for (int i = 0; i < 18; i++) {
+    [loop] for (int i = 0; i < 20; i++) {
         int x = p.x + dir * STEPS[i];
         // (The last look is at the border.)
         bool out_of = x < 0 || x >= int(size.x);
@@ -366,7 +366,7 @@ float2 moved_behind(int2 from, int dir) {
     // (The world, that stands still: its own way is right. And a car is not told by the ground.)
     if (as_same(own, with_head(float2(from), z))) return own;
     float2 all_of[20];
-    int count = 0, alike = 0;
+    int count = 0, alike = 0, still = 0;
     [loop] for (int i = 0; i < 20; i++) {
         if (i == 4 && alike >= 3) return own;
         int2 c = from + BESIDE[i] * int2(dir, 1);
@@ -374,10 +374,12 @@ float2 moved_behind(int2 from, int dir) {
         float cz = made_z(c);
         if (abs(cz - z) > 0.15 * z) continue;
         float2 m = moved(c);
-        if (as_same(m, with_head(float2(c), cz))) continue;
+        if (as_same(m, with_head(float2(c), cz))) { still++; continue; }
         all_of[count++] = m;
         if (as_same(m, own)) alike++;
     }
+    // (Nothing there moved like it, and more stood still: the way of the hand, that was before it.)
+    if (alike == 0 && still >= 4 && still > count) return with_head(float2(from), z);
     int most = alike;
     float2 best = own;
     [loop] for (int k = 0; k < count; k++) {
@@ -498,6 +500,33 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         }
     }
 
+    // A near thing that the frame's border cuts goes on past it, and this eye sees more of it: moved
+    // as what the border cut of it, in this row or in one above or below. (Asked first of the last
+    // picture, that has none of it for most points.)
+    int rim = shift > 0 ? 0 : width - 1;
+    [branch] if ((flags & 1) && past_border(p.x, 1)) {
+        float2 at = pf + with_head(pf, 0);
+        float any_near = max(old_z(at), max(max(old_z(at + float2(64, 0)), old_z(at - float2(64, 0))),
+                                            max(old_z(at + float2(0, 64)), old_z(at - float2(0, 64)))));
+        float least = max(near_plane / 1.5, (far_x < 0 ? 0 : far_z) * 1.12);
+        [branch] if (any_near > least) {
+            static const int ROWS[11] = {0, -24, 24, -72, 72, -160, 160, -320, 320, -640, 640};
+            [loop] for (int i = 0; i < 11; i++) {
+                int y = p.y + ROWS[i];
+                if (y < 0 || y >= int(size.y)) continue;
+                float rim_z = shaped.Load(int3(rim, y, 0));
+                if (rim_z <= least) continue;
+                float2 q = pf + way.Load(int3(rim, y, 0));
+                float d = in_old(q) ? old_z(q) : 0;
+                if (d > least && past_border(p.x, d)) {
+                    result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
+                    return;
+                }
+                break;
+            }
+        }
+    }
+
     // A near thing just beside: is this a part of it that the frame does not show?
     float near_z = -1;
     float2 near_way = 0;
@@ -516,14 +545,6 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 int x = toward + dir * (i < 0 ? 0 : NEAR[max(i, 0)]);
                 if (x < 0 || x >= width) break;
                 if (made_z(int2(x, p.y)) > need) { found = x; break; }
-            }
-            // A near thing that the frame's own border cuts goes on past it, as far as this eye sees more
-            // of it: from where the border landed.
-            [branch] if (found < 0) {
-                int rim = shift > 0 ? 0 : width - 1;
-                float rim_z = shaped.Load(int3(rim, p.y, 0));
-                int x = rim + int(round(shift * rim_z)) + dir * 2;
-                if (rim_z > max(need, near_plane / 1.5) && x >= 0 && x < width && (p.x - x) * dir < 0 && made_z(int2(x, p.y)) > need) found = x;
             }
             if (found == before) break;
             before = found;
@@ -572,10 +593,19 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     }
                 }
                 // What is behind, seen through a crack of the near thing: not there.
-                if (!hole && near_z > 0.01 && abs(hi - p.x) <= 3) {
+                if (!hole && near_z > 0.01 && far_z < near_z * 0.8 && abs(hi - p.x) <= 24) {
+                    int up = 0, down = 0;
+                    [unroll] for (int v = 2; v >= 1; v--) {
+                        if (p.y >= v && abs(made_z(p - int2(0, v)) - near_z) < 0.1 * near_z) up = v;
+                        if (p.y + v < int(size.y) && abs(made_z(p + int2(0, v)) - near_z) < 0.1 * near_z) down = v;
+                    }
+                    if (up > 0 && down > 0) {
+                        result[p] = show(lerp(frame_at(p - int2(0, up)), frame_at(p + int2(0, down)), float(up) / float(up + down)), float3(1, 1, 1));
+                        return;
+                    }
                     [loop] for (int c = 1; c <= 3; c++) {
                         int2 o = int2(p.x - dir * c, p.y);
-                        if (o.x < 0 || o.x >= width || abs(made_z(o) - near_z) > 0.1 * near_z) continue;
+                        if (o.x < 0 || o.x >= width || abs(hi - p.x) > 3 || abs(made_z(o) - near_z) > 0.1 * near_z) continue;
                         float t = float(c) / float(c + abs(hi - p.x));
                         result[p] = show(lerp(frame_at(o), frame_at(int2(hi, p.y)), t), float3(1, 1, 1));
                         return;
@@ -623,7 +653,13 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    if (far_x < 0) { // (a line with nothing near: the frame as it is.)
+    if (far_x < 0) { // (a line with nothing near: this eye's own, or the frame as it is.)
+        float2 o = pf + with_head(pf, 0);
+        [branch] if (in_old(o)) {
+            float2 nearer = pf + with_head(pf, old_z(o));
+            result[p] = show(old_at(in_old(nearer) ? nearer : o), float3(0, 0.3, 0));
+            return;
+        }
         result[p] = show(frame_px(p), float3(1, 0, 0));
         return;
     }
@@ -791,8 +827,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     }
     // From beside it, away from the near thing: what this eye saw there was that thing.
     [branch] if (seen && other_x >= 0) {
-        [loop] for (int k = 1; k <= 8; k++) {
-            float2 o = q + float2((far_x > p.x ? 4 : -4) * k, 0);
+        static const int ASIDE[10] = {4, 8, 12, 18, 26, 38, 56, 80, 112, 160};
+        [loop] for (int k = 0; k < 10; k++) {
+            float2 o = q + float2(far_x > p.x ? ASIDE[k] : -ASIDE[k], 0);
             if (!in_old(o)) break;
             if (old_range(o).y < thing) {
                 result[p] = show(old_at(o), float3(0.6, 0.3, 1));
