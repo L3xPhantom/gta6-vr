@@ -170,8 +170,13 @@ menu > Controllers > "Weapon wheel in 3D".
 - **Hold the left grip** to draw your pistol, let go to put it away. It is in the left hand: point
   with it and shoot with the **left trigger**. With the gun out the right stick drives too.
 - Getting in and out works as usual (the game's button for it).
-- **Steer by hand:** put your right hand where the wheel is and close the grip. Turn your hand as you would
-  turn the wheel. Let go and the left stick steers again (menu > Controllers > "Steer by hand").
+- **Steer by hand:** put your hands where the wheel is and close the grips. Turn them as you would turn
+  the wheel. One hand is enough, and you can go hand over hand: while one holds on, the wheel stays turned.
+  Let go with both and the left stick steers again (menu > Controllers > "Steer by hand").
+- **The left grip** takes the wheel when that hand is at the wheel, and the pistol anywhere else, for example
+  by the window. While that hand is on the wheel its trigger does not shoot. To have the left grip only for
+  the pistol: menu > Controllers > "Both hands on wheel". On motorbikes and boats only the right hand steers.
+- With a hand on the wheel the stick is for the pedals; it steers only if you push it well to a side.
 - **Motorbikes:** lean your body back to lift the front wheel.
 
 ### In the air
@@ -244,7 +249,7 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Recenter | Where you look becomes "ahead" (as Numpad5) |
 | Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
-| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), steer by hand, weapon wheel in 3D, pick things up |
+| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up |
 | Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
 | Weapons | Two-handed weapons, virtual stock, rifle scope and its zoom, aim dot, kick, throw by hand, long gun on the back |

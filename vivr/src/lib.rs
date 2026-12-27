@@ -971,7 +971,8 @@ impl GameLink {
             | action::flags(now_us)
             | twohand::flags(now_us)
             | ride::flags(now_us)
-            | wheel::flags();
+            | wheel::flags()
+            | car::flags(now_us);
         let strafe = strafe
             | if car::fading(viper_rt::sys::now_us()) {
                 GAME_FADE
@@ -2509,6 +2510,14 @@ struct Frame {
     car_follow_eye: Option<Vec3>,
     car_following: bool,
     car_note: Option<String>,
+    /// 0.9.192: the seat's eye point as it was when the game's menu took the screen, and the
+    /// vehicle it is for: the view goes on from there (it was taken anew from the animated head).
+    seat_eye: Option<(usize, lead::EyePoint)>,
+    /// 0.9.192: when (us) that menu came, if still getting in (the picture followed the head): the
+    /// game stood still meanwhile, and the following goes on for the time it had left.
+    seat_paused: u64,
+    /// 0.9.192: how many times the left hand's coming to the wheel was logged.
+    wheel_notes: u32,
     /// The cockpit view as the vehicle last said (before any hold), and the old view's frame
     /// held until then while the picture fades.
     cockpit_on: bool,
@@ -2624,6 +2633,9 @@ impl Moving {
     }
 }
 
+/// How many times the left hand's coming to the wheel is logged (car.rs).
+const WHEEL_NOTES: u32 = 12;
+
 /// What the camera rides on, as the timer last saw it.
 #[derive(Clone, Copy, PartialEq)]
 struct Target {
@@ -2638,6 +2650,8 @@ struct Target {
     armed: bool,
     /// In a vehicle with doors (not a motorcycle or a quad).
     cabin: bool,
+    /// 0.9.192: such a vehicle, and the player is its driver.
+    drives: bool,
 }
 
 impl Frame {
@@ -2746,6 +2760,9 @@ impl Frame {
             car_follow_eye: None,
             car_following: false,
             car_note: None,
+            seat_eye: None,
+            seat_paused: 0,
+            wheel_notes: 0,
             cockpit_on: false,
             hold: None,
             car_off: 0.0,
@@ -2803,6 +2820,8 @@ impl Frame {
 
     /// Takes the camera away from the per-call update: once this returns, no hook call touches it.
     fn unpublish(&mut self) {
+        self.seat_eye = None;
+        self.seat_paused = 0;
         self.target = None;
         self.applied_off = None;
         self.cam_off = None;
@@ -3832,6 +3851,42 @@ impl Frame {
         }
     }
 
+    /// 0.9.192: whether the left controller is at the steering wheel (car.rs), for the host: its grip
+    /// takes the wheel there, and the gun anywhere else.
+    fn left_at_wheel(&mut self, now_us: u64, t: Target, hands: Option<Hands>, pose: Option<Pose>) {
+        let at = hands
+            .and_then(|h| h.pos[0])
+            .zip(pose.filter(|p| p.flags & FLAG_POSITION != 0))
+            .zip(self.veh_frame)
+            .filter(|_| t.drives && !vrmenu::is_open())
+            .map(|((h, p), b)| {
+                let from_head = [h[0] - p.pos[0], h[1] - p.pos[1], h[2] - p.pos[2]];
+                let v = turn(-self.center_yaw, xr_to_game(from_head)) * self.scales().1;
+                let lean = if self.config.head_position && self.verify.ok() {
+                    self.car_lean
+                } else {
+                    Vec3::new(0.0, 0.0, 0.0)
+                };
+                // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+                let axes = unsafe { viper_rt::engine::basis(t.ped) };
+                car::on_seat(b, axes, lean + v)
+            });
+        // The game's own hands are on the wheel: they say how far its place goes.
+        let eyes = self.applied_off.unwrap_or(t.base);
+        let own = pose::own_hands().map(|h| h - eyes);
+        let place = car::Place::CAR.with(own);
+        // The first times it comes there are logged, with the game's own hands to compare.
+        if car::left_hand(at, place, now_us) && self.wheel_notes < WHEEL_NOTES {
+            self.wheel_notes += 1;
+            let [l, r] = own;
+            let at = at.unwrap_or(l);
+            self.car_say(alloc::format!(
+                "the left hand is at the wheel: ({:.2}, {:.2}, {:.2}) from the eyes; the game's own hands at ({:.2}, {:.2}, {:.2}) and ({:.2}, {:.2}, {:.2})",
+                at.x, at.y, at.z, l.x, l.y, l.z, r.x, r.y, r.z
+            ));
+        }
+    }
+
     /// The arms' goals for [`pose`]: where each controller is from the headset, put where it is
     /// from the camera on the ped. Without a headset that says where it and they are, the arms are
     /// left to the animation.
@@ -3854,7 +3909,8 @@ impl Frame {
             self.config.arms_on_fall,
         ) {
             ArmPause::Vehicle => {
-                self.hands.read(now_us / 1000);
+                let hands = self.hands.read(now_us / 1000);
+                self.left_at_wheel(now_us, t, hands, pose);
                 holster::in_car(now_us, self.hands.grip(0).filter(|_| !ride::flying(now_us)));
                 self.arm_paused[0] += 1;
                 pose::set_goals(now_us, [None; 2], [None; 2]);
@@ -3885,6 +3941,7 @@ impl Frame {
             let h = hands.as_ref()?;
             Some((h.pos[k]?[1], h.buttons[k]?.grip))
         });
+        self.left_at_wheel(now_us, t, hands, pose);
         if core::mem::take(&mut self.hands.just_opened) {
             self.arm_note.get_or_insert_with(|| {
                 String::from("vr arms: shared hands block opened (host 0.3 or later)")
@@ -3909,7 +3966,20 @@ impl Frame {
             let arm_scale = self.scales().1;
             // SAFETY: as above.
             let axes = unsafe { viper_rt::engine::basis(t.ped) };
-            let world = |v: [f32; 3]| headset_to_world(v, body_yaw, body_pitch, self.center_yaw);
+            // 0.9.192: in a vehicle the headset moves the picture in the cabin (`car_tick`): leaning
+            // to the window left the hand with the gun behind.
+            let eyes = match self.veh_frame {
+                Some(b) if !t.on_foot && cfg.head_position && self.verify.ok() => {
+                    eyes + car::on_seat(b, axes, self.car_lean)
+                }
+                _ => eyes,
+            };
+            // And the view leans with the vehicle on a slope: the hands with it.
+            let frame = self.veh_frame.filter(|_| !t.on_foot);
+            let world = |v: [f32; 3]| match frame {
+                Some(b) => car::in_frame(b, turn(-self.center_yaw, xr_to_game(v))),
+                None => headset_to_world(v, body_yaw, body_pitch, self.center_yaw),
+            };
             for (k, goal) in goals.iter_mut().enumerate() {
                 let Some(at) = h.pos[k] else { continue };
                 let grip = world([at[0] - p.pos[0], at[1] - p.pos[1], at[2] - p.pos[2]]);
@@ -4208,13 +4278,25 @@ impl Frame {
         // follows the head bone on the viewport while the eye point holds.
         let lead_on = cfg.camera_lead && (t.on_foot || cfg.veh_cockpit);
         let following = lead_on && cfg.veh_follow && self.car.following(now_us);
-        if self.car_following && !following {
+        let done = self.car_following && !following;
+        if done {
             // Done: the eye point is taken anew where the head is, and the camera put there now.
             self.eye.forget();
             self.applied_off = None;
         }
         self.car_following = following;
         self.car_follow_eye = None;
+        // Back from the game's menu in the same seat: the eye point it had.
+        if let Some((veh, eye)) = self.seat_eye.take() {
+            if lead_on
+                && !t.on_foot
+                && !following
+                && veh == self.ride_veh
+                && self.eye.anchor.is_none()
+            {
+                self.eye = eye;
+            }
+        }
         let lead_goal = if lead_on {
             let edt = if self.follow_us == 0 {
                 0.0
@@ -4276,6 +4358,19 @@ impl Frame {
                     anchor.map_or(0.0, |a| a.z),
                     self.eye.relevels
                 ));
+            }
+            if done && !t.on_foot {
+                let v = |p: Option<Vec3>| {
+                    p.map_or(String::from("-"), |p| {
+                        alloc::format!("({:.3}, {:.3}, {:.3})", p.x, p.y, p.z)
+                    })
+                };
+                let line = alloc::format!(
+                    "seated: the eye point is taken from the head at {} (the head now {})",
+                    v(anchor),
+                    v(head)
+                );
+                self.car_say(line);
             }
             Some(anchor.map_or(t.base, |a| lead::eye_point(a, eye_forward, eye_up)))
         } else {
@@ -4483,6 +4578,7 @@ impl Frame {
         // Read once per vehicle.
         if veh.unwrap_or(0) != self.ride_veh {
             self.ride_veh = veh.unwrap_or(0);
+            pose::forget_own_hands();
             self.ride = ride::of(self.ride_veh);
             let line = alloc::format!("rides {:?}", self.ride);
             self.car_say(line);
@@ -7714,7 +7810,15 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             return Ok(Flow::Continue);
         }
         let Some(lost) = FRAME.with(|f| {
+            // (Not while getting in: the eye point is still the one on foot.)
+            let sat = f.ride_veh != 0 && !f.car_following;
+            let getting_in = f.ride_veh != 0 && f.car_following;
+            let seat = f.eye.kept().filter(|_| sat).map(|e| (f.ride_veh, e));
             f.unpublish();
+            f.seat_eye = seat;
+            if getting_in {
+                f.seat_paused = viper_rt::sys::now_us();
+            }
             f.lost.take()
         }) else {
             shared.borrow_mut().wheel = false;
@@ -7744,7 +7848,14 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         return Ok(Flow::Continue);
     }
     if was {
-        FRAME.with(|f| f.steady_resume = true);
+        FRAME.with(|f| {
+            f.steady_resume = true;
+            let at = core::mem::take(&mut f.seat_paused);
+            if at != 0 {
+                f.car
+                    .stood_still(viper_rt::sys::now_us().saturating_sub(at));
+            }
+        });
         viper::log!("vr: the menu or the weapon wheel is closed: the VR view goes on");
     }
     let Ok(me) = g.player() else {
@@ -7929,17 +8040,21 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     let thread = viper_rt::sys::thread_id();
     let gp = gameplay_rotation();
     recoil::tick(now_us, gp.yaw, gp.pitch, pose::shots_mine());
+    let vehicle = me.vehicle().ok().flatten();
+    let cabin = vehicle
+        .as_ref()
+        .is_some_and(|v| v.door_count().is_ok_and(|n| n > 0));
     let target = me.entity().handle().ok().map(|handle| Target {
         ped: me.entity().address(),
         handle,
         base: cfg.offset_for(in_vehicle),
         on_foot: !in_vehicle,
         armed: me.is_armed().unwrap_or(false),
-        cabin: me
-            .vehicle()
-            .ok()
-            .flatten()
-            .is_some_and(|v| v.door_count().is_ok_and(|n| n > 0)),
+        cabin,
+        drives: cabin
+            && vehicle
+                .and_then(|v| v.driver().ok().flatten())
+                .is_some_and(|d| d.entity().address() == me.entity().address()),
     });
     let Some((report, events, note, view_yaw, fallen, calib_msg)) = FRAME.with(|f| {
         if fresh {

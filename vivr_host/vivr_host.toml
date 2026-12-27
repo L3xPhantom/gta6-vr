@@ -162,6 +162,9 @@ phone_stick = true
 grip_wheel = true
 # In a vehicle, the right grip takes hold of the wheel and your hand turns it.
 wheel_hand = true
+# In a car the left grip takes the wheel too when that hand is at the wheel; anywhere else it draws
+# your pistol. false = the left grip is always the pistol's.
+wheel_two_hands = true
 
 # false = the right grip does NOT reach the game as RB (take cover). The mod still uses it
 # (holsters, two hands).
@@ -176,7 +179,7 @@ left_grip = false
 move_dir = "head"
 
 # --- Start of the game -------------------------------------------------------------------
-# (0.5.64) Keeps two faults from happening that close the game by itself now and then: one in its
+# (0.5.70) Keeps two faults from happening that close the game by itself now and then: one in its
 # first second, only with an output other than 3840x2160, and one about five seconds after opening.
 # false = leaves the game and the runtime alone (read at the start only).
 start_fixes = true

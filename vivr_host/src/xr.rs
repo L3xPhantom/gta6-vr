@@ -1481,6 +1481,11 @@ impl<'a> Session<'a> {
             if touch.is_some() { cfg.vibration } else { 0.0 },
             Instant::now(),
         );
+        let strength = if cfg.vibration > 0.0 {
+            self.wheel.with_buzz(strength, Instant::now())
+        } else {
+            strength
+        };
         input.vibrate(
             api,
             self.handle,
@@ -1512,6 +1517,27 @@ impl<'a> Session<'a> {
                     hand.grip = 0.0;
                 }
             }
+        }
+        // (0.5.41) Steering by hand. (0.5.63) Before the hands go to the mod: a left grip that is the
+        // wheel's (wheel.rs) is not a hand that takes the gun.
+        let placed = |h: &shm::Hand| (h.flags & shm::HAND_POSITION != 0).then_some(h.pos);
+        let head = self
+            .head
+            .and_then(|h| math::flat_yaw(h.q).map(|y| (h.p, [-y.sin(), -y.cos()])));
+        let steering = {
+            let c = crate::config::get();
+            crate::wheel::Seen {
+                driving: touch.is_some() && c.wheel_hand && pad::driving(),
+                left_there: c.wheel_two_hands && pad::at_wheel(),
+                head,
+                hands: [placed(&hands[0]), placed(&hands[1])],
+                grips: [hands[0].grip, hands[1].grip],
+            }
+        };
+        let held = self.wheel.step(&steering, Instant::now());
+        pad::set_wheel(held, self.wheel.left_is_wheels());
+        if self.wheel.left_is_wheels() {
+            hands[0].grip = 0.0;
         }
         let whole = shm::HAND_POSITION | shm::HAND_ORIENTATION;
         self.wrist_hand = (hands[0].flags & whole == whole && math::is_unit(hands[0].orient))
@@ -1555,7 +1581,6 @@ impl<'a> Session<'a> {
             self.hands_published = any;
         }
         // (0.5.23) Fists: a fast swing of a closed hand is a punch (fist.rs).
-        let placed = |h: &shm::Hand| (h.flags & shm::HAND_POSITION != 0).then_some(h.pos);
         crate::fist::frame(
             self.head.filter(|_| touch.is_some()).map(|h| h.p),
             [placed(&hands[0]), placed(&hands[1])],
@@ -1564,15 +1589,6 @@ impl<'a> Session<'a> {
         self.stats.hands[0] += u32::from(hands[0].flags & shm::HAND_POSITION != 0);
         self.stats.hands[1] += u32::from(hands[1].flags & shm::HAND_POSITION != 0);
         self.hand_turn(touch.is_some().then_some(hands[0]));
-        // (0.5.41) Steering by hand.
-        let head = self
-            .head
-            .and_then(|h| math::flat_yaw(h.q).map(|y| (h.p, [-y.sin(), -y.cos()])));
-        let driving = touch.is_some() && crate::config::get().wheel_hand && pad::driving();
-        pad::set_wheel(
-            self.wheel
-                .step(driving, head, placed(&hands[1]), hands[1].grip),
-        );
     }
 
     /// The left hand's heading from the head's, for the pad (`move_dir = hand`). A hand that

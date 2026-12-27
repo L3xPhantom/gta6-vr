@@ -273,6 +273,8 @@ static CONTROLS: &[Item] = &[
         "Every kind of gun shakes the controllers its own way, and only the hands that hold it."),
     flag("Steer by hand", "wheel_hand", H, true,
         "In a vehicle: close the right grip to take hold of the wheel, and turn it with your hand."),
+    flag("Both hands on wheel", "wheel_two_hands", H, true,
+        "In a car the left grip takes the wheel too, with the hand on it. Anywhere else it draws your pistol."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: the game goes to a flat screen while it is open."),
     flag("Pick things up", "hand_grab", M, true,

@@ -60,6 +60,98 @@ pub fn fading(now_us: u64) -> bool {
     now_us < FADE_UNTIL.load(Ordering::Relaxed)
 }
 
+/// (0.9.192, host 0.5.63 `wheel_two_hands`) VRG1 flag: the player drives a car and the left
+/// controller is where the steering wheel is: its grip closed there takes the wheel, not the gun.
+pub const GAME_AT_WHEEL: u32 = 1 << 30;
+/// Where that is, from the seat's eye point (vehicle axes, m): to each side, how far ahead, and
+/// how far below the eyes. The window (the gun's place) and the lap are out of it.
+const WHEEL_SIDE_M: f32 = 0.37;
+const WHEEL_AHEAD_M: [f32; 2] = [0.18, 0.80];
+const WHEEL_UP_M: [f32; 2] = [-0.60, -0.08];
+/// Once in it, this much further out still counts (m).
+const WHEEL_KEEP_M: f32 = 0.04;
+/// A lorry's wheel is wider, lower and flatter than a car's: the place grows to hold the game's
+/// own hands with this much round them (m: to the side, nearer, below) ...
+const WHEEL_ROUND_M: [f32; 3] = [0.08, 0.08, 0.14];
+/// ... and never further than this (m), so that the window and the lap stay out of it. A hand of
+/// the game's that is itself beyond [`OWN_SIDE_M`] or [`OWN_LOW_M`] (on the door, on the lap or
+/// the gear lever) does not count.
+const WHEEL_MOST_M: [f32; 3] = [0.42, 0.10, -0.74];
+const OWN_SIDE_M: f32 = 0.40;
+const OWN_LOW_M: f32 = -0.60;
+/// The word counts while the hook calls go on (us).
+const WHEEL_FRESH_US: u64 = 350_000;
+static AT_WHEEL_US: AtomicU64 = AtomicU64::new(0);
+
+/// How far the wheel's place goes in this vehicle: to each side, the nearest, the lowest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    side: f32,
+    near: f32,
+    low: f32,
+}
+
+impl Place {
+    pub const CAR: Self = Self {
+        side: WHEEL_SIDE_M,
+        near: WHEEL_AHEAD_M[0],
+        low: WHEEL_UP_M[0],
+    };
+
+    /// Grown to hold the game's own hands (from the seat's eye point, vehicle axes), which are on
+    /// the wheel while they are the game's.
+    pub fn with(mut self, own: [Vec3; 2]) -> Self {
+        for h in own {
+            let there = h.is_finite()
+                && h.x.abs() <= OWN_SIDE_M
+                && (0.0..=WHEEL_AHEAD_M[1]).contains(&h.y)
+                && (OWN_LOW_M..=WHEEL_UP_M[1]).contains(&h.z);
+            if there {
+                let [side, near, low] = WHEEL_ROUND_M;
+                let [side_most, near_most, low_most] = WHEEL_MOST_M;
+                self.side = self.side.max((h.x.abs() + side).min(side_most));
+                self.near = self.near.min((h.y - near).max(near_most));
+                self.low = self.low.min((h.z - low).max(low_most));
+            }
+        }
+        self
+    }
+}
+
+/// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
+pub fn by_the_wheel(was: bool, place: Place, at: Vec3) -> bool {
+    let k = if was { WHEEL_KEEP_M } else { 0.0 };
+    at.is_finite()
+        && at.x.abs() <= place.side + k
+        && at.y >= place.near - k
+        && at.y <= WHEEL_AHEAD_M[1] + k
+        && at.z >= place.low - k
+        && at.z <= WHEEL_UP_M[1] + k
+}
+
+/// Each call in a vehicle: where the left hand is (`None`: not driving a car, or not known), and
+/// how far the wheel's place goes. Whether it has just come to the wheel.
+pub fn left_hand(at: Option<Vec3>, place: Place, now_us: u64) -> bool {
+    let was = at_wheel(now_us);
+    let is = at.is_some_and(|at| by_the_wheel(was, place, at));
+    AT_WHEEL_US.store(if is { now_us } else { 0 }, Ordering::Relaxed);
+    is && !was
+}
+
+fn at_wheel(now_us: u64) -> bool {
+    let t = AT_WHEEL_US.load(Ordering::Relaxed);
+    t != 0 && now_us.saturating_sub(t) < WHEEL_FRESH_US
+}
+
+/// The flag of this module for the host.
+pub fn flags(now_us: u64) -> u32 {
+    if at_wheel(now_us) {
+        GAME_AT_WHEEL
+    } else {
+        0
+    }
+}
+
 /// Native turning (0.9.91): the view never turns by itself. Getting in or out, the jump between
 /// the vehicle's heading and the game camera's is kept as an offset (the view keeps looking where
 /// it looked); then, while the player turns the head, the view turns a little more or a little
@@ -116,6 +208,12 @@ pub fn turn_in_frame(b: [Vec3; 3], yaw: f32) -> [Vec3; 3] {
 /// `v` (in the frame `b`: right, forward, up) in world axes.
 pub fn in_frame(b: [Vec3; 3], v: Vec3) -> Vec3 {
     b[0] * v.x + b[1] * v.y + b[2] * v.z
+}
+
+/// `v` in the view's frame `b`, in the axes of the ped in the seat (`ped`): what the view was turned
+/// from the vehicle's front (getting in) or leans less than it (`veh_tilt`) does not count there.
+pub fn on_seat(b: [Vec3; 3], ped: [Vec3; 3], v: Vec3) -> Vec3 {
+    to_frame(ped, in_frame(b, v))
 }
 
 /// World `v` in the frame `b`'s axes.
@@ -298,6 +396,16 @@ impl Track {
         line
     }
 
+    /// The game stood still (its menu) for `us` while the ped was getting in or out: that time does
+    /// not count, and the head is followed for as long as was left. (Taken sooner or later in the
+    /// ped's moves than usual, the seat's eye point is another one.)
+    pub fn stood_still(&mut self, us: u64) {
+        if self.changed_us != 0 {
+            self.changed_us += us;
+        }
+        self.follow = None;
+    }
+
     /// The picture follows the head bone now (a moment after getting in or out, or while a seat
     /// change is pending).
     pub fn following(&self, now_us: u64) -> bool {
@@ -380,6 +488,115 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn the_left_hand_at_the_wheel() {
+        // On the rim: at the left, at the top, at the bottom.
+        for at in [(-0.19, 0.45, -0.35), (0.0, 0.50, -0.17), (0.0, 0.38, -0.52)] {
+            assert!(
+                by_the_wheel(false, Place::CAR, Vec3::new(at.0, at.1, at.2)),
+                "{at:?}"
+            );
+        }
+        // Out of the window, up before the eyes, in the lap, at the chest, behind.
+        for at in [
+            (-0.55, 0.35, -0.20),
+            (-0.10, 0.55, 0.0),
+            (-0.15, 0.25, -0.70),
+            (-0.15, 0.08, -0.35),
+            (-0.2, -0.3, -0.3),
+        ] {
+            assert!(
+                !by_the_wheel(false, Place::CAR, Vec3::new(at.0, at.1, at.2)),
+                "{at:?}"
+            );
+        }
+        // It does not flicker at the edge.
+        let edge = Vec3::new(-0.39, 0.45, -0.35);
+        assert!(!by_the_wheel(false, Place::CAR, edge) && by_the_wheel(true, Place::CAR, edge));
+        assert!(!by_the_wheel(
+            true,
+            Place::CAR,
+            Vec3::new(f32::NAN, 0.4, -0.3)
+        ));
+        // The word for the host, and that it goes stale.
+        let rim = Some(Vec3::new(-0.19, 0.45, -0.35));
+        assert!(left_hand(rim, Place::CAR, 1_000_000) && !left_hand(rim, Place::CAR, 1_020_000));
+        assert_eq!(flags(1_100_000), GAME_AT_WHEEL);
+        assert_eq!(flags(1_500_000), 0);
+        left_hand(rim, Place::CAR, 1_600_000);
+        left_hand(None, Place::CAR, 1_620_000);
+        assert_eq!(flags(1_620_000), 0);
+    }
+
+    #[test]
+    fn a_menu_while_getting_in_does_not_use_up_the_following() {
+        let mut t = Track::NEW;
+        t.step(false, None, 1_000_000);
+        t.step(true, None, 2_000_000);
+        assert!(t.following(2_900_000) && !t.following(8_000_000));
+        // The menu from 2.9 s to 8 s.
+        t.stood_still(5_100_000);
+        t.step(true, None, 8_020_000);
+        let left = FOLLOW_US - 900_000;
+        assert!(t.following(8_000_000 + left - 1) && !t.following(8_000_000 + left));
+    }
+
+    #[test]
+    fn the_place_grows_with_the_games_own_hands() {
+        let v = Vec3::new;
+        // A lorry (measured in the game): the hand where the game has its own, and lower on the rim.
+        let lorry = Place::CAR.with([v(-0.34, 0.20, -0.58), v(0.24, 0.17, -0.58)]);
+        for at in [
+            v(-0.40, 0.20, -0.58),
+            v(-0.34, 0.12, -0.62),
+            v(0.0, 0.12, -0.70),
+        ] {
+            assert!(
+                !by_the_wheel(false, Place::CAR, at) && by_the_wheel(false, lorry, at),
+                "{at:?}"
+            );
+        }
+        // The window and the lap stay out of it.
+        for at in [
+            v(-0.55, 0.35, -0.20),
+            v(-0.15, 0.20, -0.80),
+            v(-0.15, 0.03, -0.40),
+        ] {
+            assert!(!by_the_wheel(true, lorry, at), "{at:?}");
+        }
+        // A car's hands (measured too): only nearer, where its rim is; the lap is out of it.
+        let car = Place::CAR.with([v(-0.13, 0.34, -0.13), v(0.16, 0.08, -0.48)]);
+        assert!(car.side == Place::CAR.side && car.near == 0.10 && car.low > -0.63);
+        assert!(!by_the_wheel(true, car, v(-0.15, 0.25, -0.70)));
+        // A hand on the door, on the lap or unknown does not count.
+        let off = [
+            v(-0.50, 0.20, -0.30),
+            v(0.20, 0.20, -0.70),
+            v(f32::NAN, 0.2, -0.3),
+        ];
+        assert_eq!(Place::CAR.with([off[0], off[1]]), Place::CAR);
+        assert_eq!(Place::CAR.with([off[2], v(0.0, 0.0, 0.0)]), Place::CAR);
+    }
+
+    #[test]
+    fn the_wheel_is_where_it_is_on_a_slope_and_with_the_view_turned() {
+        let rim = Vec3::new(0.0, 0.50, -0.17);
+        for pitch in [-0.45, 0.0, 0.45] {
+            let r = Rotation {
+                pitch,
+                roll: 0.2,
+                yaw: 1.0,
+            };
+            let ped = basis_of(r);
+            // The view as the vehicle: what the player sees there is there.
+            assert!(near(on_seat(ped, ped, rim), rim));
+            // The view still turned from the front by 0.6: the wheel is that much to a side of it.
+            let view = turn_in_frame(ped, 0.6);
+            let seen = to_frame(view, in_frame(ped, rim));
+            assert!(!near(seen, rim) && near(on_seat(view, ped, seen), rim));
+        }
     }
 
     #[test]
