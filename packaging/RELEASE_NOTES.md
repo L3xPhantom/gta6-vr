@@ -30,6 +30,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 - In a car the pistol is seen in your left hand again (0.9.192): it was being drawn on your back.
 - In a car the view stays where it was after the pause menu (0.9.192).
+- The game no longer closes by itself about five seconds after it is opened (host 0.5.70). `start_fixes = false` in `vivr_host.toml` turns this off.
 - **Magazines** stay in place in the hand, also after reloading several times in a row.
 - **Long guns**: the hands hold them from outside, without the fingers going into the gun.
 - **Big map**: the pause menu shows the whole map, not only its icons.
