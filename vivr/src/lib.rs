@@ -2510,6 +2510,9 @@ struct Frame {
     car_follow_eye: Option<Vec3>,
     car_following: bool,
     car_note: Option<String>,
+    /// 0.9.192: the seat's eye point as it was when the game's menu took the screen, and the
+    /// vehicle it is for: the view goes on from there (it was taken anew from the animated head).
+    seat_eye: Option<(usize, lead::EyePoint)>,
     /// 0.9.192: how many times the left hand's coming to the wheel was logged.
     wheel_notes: u32,
     /// The cockpit view as the vehicle last said (before any hold), and the old view's frame
@@ -2754,6 +2757,7 @@ impl Frame {
             car_follow_eye: None,
             car_following: false,
             car_note: None,
+            seat_eye: None,
             wheel_notes: 0,
             cockpit_on: false,
             hold: None,
@@ -2812,6 +2816,7 @@ impl Frame {
 
     /// Takes the camera away from the per-call update: once this returns, no hook call touches it.
     fn unpublish(&mut self) {
+        self.seat_eye = None;
         self.target = None;
         self.applied_off = None;
         self.cam_off = None;
@@ -4275,6 +4280,17 @@ impl Frame {
         }
         self.car_following = following;
         self.car_follow_eye = None;
+        // Back from the game's menu in the same seat: the eye point it had.
+        if let Some((veh, eye)) = self.seat_eye.take() {
+            if lead_on
+                && !t.on_foot
+                && !following
+                && veh == self.ride_veh
+                && self.eye.anchor.is_none()
+            {
+                self.eye = eye;
+            }
+        }
         let lead_goal = if lead_on {
             let edt = if self.follow_us == 0 {
                 0.0
@@ -7774,7 +7790,9 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             return Ok(Flow::Continue);
         }
         let Some(lost) = FRAME.with(|f| {
+            let seat = (f.ride_veh, f.eye.kept());
             f.unpublish();
+            f.seat_eye = seat.1.filter(|_| seat.0 != 0).map(|e| (seat.0, e));
             f.lost.take()
         }) else {
             shared.borrow_mut().wheel = false;

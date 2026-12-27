@@ -2958,6 +2958,10 @@ pub fn own_hands() -> [Vec3; 2] {
     [0, 1].map(|k: usize| load3(&OWN_HAND[k]))
 }
 
+pub fn gun_hand() -> usize {
+    GUN_HAND.load(Ordering::Relaxed)
+}
+
 pub fn set_gun_hand(k: usize) {
     GUN_HAND.store(k.min(1), Ordering::Relaxed);
 }

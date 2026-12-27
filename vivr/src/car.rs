@@ -65,7 +65,7 @@ pub fn fading(now_us: u64) -> bool {
 pub const GAME_AT_WHEEL: u32 = 1 << 30;
 /// Where that is, from the seat's eye point (vehicle axes, m): to each side, how far ahead, and
 /// how far below the eyes. The window (the gun's place) and the lap are out of it.
-const WHEEL_SIDE_M: f32 = 0.33;
+const WHEEL_SIDE_M: f32 = 0.37;
 const WHEEL_AHEAD_M: [f32; 2] = [0.18, 0.80];
 const WHEEL_UP_M: [f32; 2] = [-0.60, -0.08];
 /// Once in it, this much further out still counts (m).
@@ -503,7 +503,7 @@ mod tests {
             );
         }
         // It does not flicker at the edge.
-        let edge = Vec3::new(-0.35, 0.45, -0.35);
+        let edge = Vec3::new(-0.39, 0.45, -0.35);
         assert!(!by_the_wheel(false, Place::CAR, edge) && by_the_wheel(true, Place::CAR, edge));
         assert!(!by_the_wheel(
             true,
@@ -526,7 +526,7 @@ mod tests {
         // A lorry (measured in the game): the hand where the game has its own, and lower on the rim.
         let lorry = Place::CAR.with([v(-0.34, 0.20, -0.58), v(0.24, 0.17, -0.58)]);
         for at in [
-            v(-0.36, 0.20, -0.58),
+            v(-0.40, 0.20, -0.58),
             v(-0.34, 0.12, -0.62),
             v(0.0, 0.12, -0.70),
         ] {

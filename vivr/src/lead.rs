@@ -347,6 +347,16 @@ impl EyePoint {
         *self = EyePoint::NEW;
     }
 
+    /// The eye point alone, to go on from it later: the head it is measured against and the times
+    /// start afresh.
+    pub fn kept(&self) -> Option<EyePoint> {
+        self.anchor.map(|_| EyePoint {
+            anchor: self.anchor,
+            relevels: self.relevels,
+            ..EyePoint::NEW
+        })
+    }
+
     /// (0.9.172) In the water the body lies down and stands up again in half a second, the head
     /// 0.7 m ahead: the kept eye point showed the player's own back until the stance was taken
     /// anew. There the eye point goes after the head bone, [`SWIM_SLACK_M`] behind at most (so
@@ -1535,6 +1545,19 @@ mod tests {
             e.follow(Some(head + Vec3::new(x, 0.0, 0.0)), 0.03, now);
         }
         assert_eq!(e.anchor, kept);
+    }
+
+    #[test]
+    fn a_seat_s_eye_point_goes_on_after_a_menu() {
+        assert!(EyePoint::NEW.kept().is_none());
+        let sat = Vec3::new(0.0, 0.10, 0.60);
+        let mut e = EyePoint::NEW;
+        e.step(Some(sat), 0.02, 1_000_000);
+        // The driver's head is 8 cm ahead (turning the wheel) when the menu closes.
+        let mut e = e.kept().unwrap();
+        let ahead = Vec3::new(0.0, 0.18, 0.60);
+        assert_eq!(e.step(Some(ahead), 0.02, 90_000_000), Some(sat));
+        assert_eq!(e.step(Some(ahead), 0.02, 90_020_000), Some(sat));
     }
 
     #[test]
