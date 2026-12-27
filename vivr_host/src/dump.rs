@@ -42,7 +42,8 @@ pub(crate) fn poll(presents: u64) {
     if left > 0 {
         if left == 1 {
             depth::DUMP_WANTS.store(false, Ordering::Relaxed);
-            log!("dump: no picture with depth came in {TRIES} presents: nothing written (is the upscaler DLSS, and stereo_hooks on?)");
+            let had = PAIR_AT.load(Ordering::Relaxed).saturating_sub(1);
+            log!("dump: no picture with depth came in {TRIES} presents: {had} written (is the upscaler DLSS, and stereo_hooks on?)");
         }
         ARMED.store(left - 1, Ordering::Relaxed);
         return;

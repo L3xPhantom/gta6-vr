@@ -55,10 +55,7 @@ float3 frame_px(int2 p) { return color.Load(int3(p.x + int(bar), p.y, 0)).rgb; }
 
 int2 inside(int2 p) { return clamp(p, int2(0, 0), int2(size) - 1); }
 
-// Two depths are of one surface that goes on.
-bool joined(float a, float b) { return abs(a - b) <= 0.03 * max(a, b); }
-
-// The same for the depths of four points in a row, between the middle two. A flat thing's depth
+// Of four depths in a row, the middle two are of one surface that goes on. A flat thing's depth
 // changes evenly along a line however steep it is, and a step from one thing to another does not.
 bool goes_to(float before, float a, float b, float after) {
     if (a < 0 || b < 0) return false;
@@ -197,7 +194,7 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
     }
     float b = float(x + 1) + shift * z1;
     if (b < a) return; // the side turned away
-    int from = max(int(ceil(a)), 0), to = min(min(int(floor(b)), from + 16), int(size.x) - 1);
+    int from = max(int(ceil(a)), 0), to = min(min(int(floor(b)), from + 64), int(size.x) - 1);
     [loop] for (int q = from; q <= to; q++) {
         float t = b > a ? saturate((float(q) - a) / (b - a)) : 0;
         InterlockedMax(out_landed[int2(q, y)], packed(lerp(z0, z1, t), x));
@@ -292,16 +289,20 @@ int side_of(int2 p, int dir) {
     int before = 0;
     [loop] for (int i = 0; i < 16; i++) {
         int x = p.x + dir * STEPS[i];
-        if (x < 0 || x >= int(size.x)) return -1;
-        if (made_z(int2(x, p.y)) >= 0) {
-            int lo = before, hi = STEPS[i];
+        // (The last look is at the border.)
+        bool out_of = x < 0 || x >= int(size.x);
+        int far = out_of ? (dir > 0 ? int(size.x) - 1 - p.x : p.x) : STEPS[i];
+        if (far <= before) return -1;
+        if (made_z(int2(p.x + dir * far, p.y)) >= 0) {
+            int lo = before, hi = far;
             [loop] for (int k = 0; k < 8 && hi - lo > 1; k++) {
                 int mid = (lo + hi) / 2;
                 if (made_z(int2(p.x + dir * mid, p.y)) >= 0) hi = mid; else lo = mid;
             }
             return p.x + dir * hi;
         }
-        before = STEPS[i];
+        if (out_of) return -1;
+        before = far;
     }
     return -1;
 }
@@ -312,7 +313,9 @@ float3 frame_at(int2 p) {
     int x = int(v & 4095u), last = int(size.x) - 1;
     float z0 = shaped.Load(int3(x, p.y, 0)), z1 = x < last ? shaped.Load(int3(x + 1, p.y, 0)) : -1;
     float3 c0 = frame_px(int2(x, p.y));
-    if (z1 < 0 || !joined(z0, z1)) return c0;
+    float before = x > 0 ? shaped.Load(int3(x - 1, p.y, 0)) : -1;
+    float after = x + 2 <= last ? shaped.Load(int3(x + 2, p.y, 0)) : -1;
+    if (!goes_to(before, z0, z1, after)) return c0;
     float a = shift * z0, b = 1 + shift * z1;
     float t = b > a ? saturate((float(p.x - x) - a) / (b - a)) : 0;
     float3 c1 = frame_px(int2(min(x + 1, last), p.y));
@@ -425,10 +428,11 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 // is a step that can be taken.)
                 float2 back_way = hole ? (far_x >= 0 ? moved(int2(far_x, p.y)) : 1e6) : moved(p);
                 float step = all(abs(near_way - back_way) < 1.5) ? 0.5 : 0.8;
-                bool same = goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step);
-                if (same && (hole || old_z(q) > behind_z)) {
-                    result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
-                    return;
+                [branch] if (hole || old_z(q) > behind_z) {
+                    if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
+                        result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
+                        return;
+                    }
                 }
             }
         }
@@ -450,7 +454,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             // had it whole, if the same thing is there.
             float2 q = pf + moved(p);
             float2 r = in_old(q) ? old_range(q) : float2(1, 0);
-            if (z > r.x * 0.92 && z < r.y * 1.08) {
+            if (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z) {
                 result[p] = show(old_at(q), float3(0.5, 0.5, 0));
                 return;
             }

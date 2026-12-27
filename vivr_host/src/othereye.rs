@@ -103,9 +103,12 @@ pub(crate) struct OtherEye {
 }
 
 impl OtherEye {
-    /// Gives the card's memory back (the card has finished with it: the caller's to know).
-    pub(crate) fn let_go(&mut self) {
-        self.gpu = None;
+    /// Gives the pictures' memory back while it is not used (the card has finished with them: the
+    /// caller's to know). The shaders stay, not to be made again in the middle of a game.
+    pub(crate) fn rest(&mut self) {
+        if let Some(g) = self.gpu.as_mut() {
+            g.ours.clear();
+        }
         self.last = None;
     }
 
@@ -241,7 +244,7 @@ impl OtherEye {
             }
             Err(why) => {
                 self.dead = true;
-                self.let_go();
+                self.gpu = None;
                 REFUSED.fetch_add(1, Ordering::Relaxed);
                 log!("own_other_eye: off for this run: {why}");
                 None
