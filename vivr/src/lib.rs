@@ -3861,11 +3861,14 @@ impl Frame {
                 let axes = unsafe { viper_rt::engine::basis(t.ped) };
                 car::on_seat(b, axes, lean + v)
             });
+        // The game's own hands are on the wheel: they say how far its place goes.
+        let eyes = self.applied_off.unwrap_or(t.base);
+        let own = pose::own_hands().map(|h| h - eyes);
+        let place = car::Place::CAR.with(own);
         // The first times it comes there are logged, with the game's own hands to compare.
-        if car::left_hand(at, now_us) && self.wheel_notes < WHEEL_NOTES {
+        if car::left_hand(at, place, now_us) && self.wheel_notes < WHEEL_NOTES {
             self.wheel_notes += 1;
-            let eyes = self.applied_off.unwrap_or(t.base);
-            let [l, r] = pose::own_hands().map(|h| h - eyes);
+            let [l, r] = own;
             let at = at.unwrap_or(l);
             self.car_say(alloc::format!(
                 "the left hand is at the wheel: ({:.2}, {:.2}, {:.2}) from the eyes; the game's own hands at ({:.2}, {:.2}, {:.2}) and ({:.2}, {:.2}, {:.2})",

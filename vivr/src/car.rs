@@ -70,26 +70,70 @@ const WHEEL_AHEAD_M: [f32; 2] = [0.18, 0.80];
 const WHEEL_UP_M: [f32; 2] = [-0.60, -0.08];
 /// Once in it, this much further out still counts (m).
 const WHEEL_KEEP_M: f32 = 0.04;
+/// A lorry's wheel is wider, lower and flatter than a car's: the place grows to hold the game's
+/// own hands with this much round them (m: to the side, nearer, below) ...
+const WHEEL_ROUND_M: [f32; 3] = [0.08, 0.08, 0.14];
+/// ... and never further than this (m), so that the window and the lap stay out of it. A hand of
+/// the game's that is itself beyond [`OWN_SIDE_M`] or [`OWN_LOW_M`] (on the door, on the lap or
+/// the gear lever) does not count.
+const WHEEL_MOST_M: [f32; 3] = [0.42, 0.10, -0.74];
+const OWN_SIDE_M: f32 = 0.40;
+const OWN_LOW_M: f32 = -0.64;
 /// The word counts while the hook calls go on (us).
 const WHEEL_FRESH_US: u64 = 350_000;
 static AT_WHEEL_US: AtomicU64 = AtomicU64::new(0);
 
+/// How far the wheel's place goes in this vehicle: to each side, the nearest, the lowest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    side: f32,
+    near: f32,
+    low: f32,
+}
+
+impl Place {
+    pub const CAR: Self = Self {
+        side: WHEEL_SIDE_M,
+        near: WHEEL_AHEAD_M[0],
+        low: WHEEL_UP_M[0],
+    };
+
+    /// Grown to hold the game's own hands (from the seat's eye point, vehicle axes), which are on
+    /// the wheel while they are the game's.
+    pub fn with(mut self, own: [Vec3; 2]) -> Self {
+        for h in own {
+            let there = h.is_finite()
+                && h.x.abs() <= OWN_SIDE_M
+                && (0.0..=WHEEL_AHEAD_M[1]).contains(&h.y)
+                && (OWN_LOW_M..=WHEEL_UP_M[1]).contains(&h.z);
+            if there {
+                let [side, near, low] = WHEEL_ROUND_M;
+                let [side_most, near_most, low_most] = WHEEL_MOST_M;
+                self.side = self.side.max((h.x.abs() + side).min(side_most));
+                self.near = self.near.min((h.y - near).max(near_most));
+                self.low = self.low.min((h.z - low).max(low_most));
+            }
+        }
+        self
+    }
+}
+
 /// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
-pub fn by_the_wheel(was: bool, at: Vec3) -> bool {
+pub fn by_the_wheel(was: bool, place: Place, at: Vec3) -> bool {
     let k = if was { WHEEL_KEEP_M } else { 0.0 };
     at.is_finite()
-        && at.x.abs() <= WHEEL_SIDE_M + k
-        && at.y >= WHEEL_AHEAD_M[0] - k
+        && at.x.abs() <= place.side + k
+        && at.y >= place.near - k
         && at.y <= WHEEL_AHEAD_M[1] + k
-        && at.z >= WHEEL_UP_M[0] - k
+        && at.z >= place.low - k
         && at.z <= WHEEL_UP_M[1] + k
 }
 
-/// Each call in a vehicle: where the left hand is (`None`: not driving a car, or not known).
-/// Whether it has just come to the wheel.
-pub fn left_hand(at: Option<Vec3>, now_us: u64) -> bool {
+/// Each call in a vehicle: where the left hand is (`None`: not driving a car, or not known), and
+/// how far the wheel's place goes. Whether it has just come to the wheel.
+pub fn left_hand(at: Option<Vec3>, place: Place, now_us: u64) -> bool {
     let was = at_wheel(now_us);
-    let is = at.is_some_and(|at| by_the_wheel(was, at));
+    let is = at.is_some_and(|at| by_the_wheel(was, place, at));
     AT_WHEEL_US.store(if is { now_us } else { 0 }, Ordering::Relaxed);
     is && !was
 }
@@ -440,7 +484,10 @@ mod tests {
     fn the_left_hand_at_the_wheel() {
         // On the rim: at the left, at the top, at the bottom.
         for at in [(-0.19, 0.45, -0.35), (0.0, 0.50, -0.17), (0.0, 0.38, -0.52)] {
-            assert!(by_the_wheel(false, Vec3::new(at.0, at.1, at.2)), "{at:?}");
+            assert!(
+                by_the_wheel(false, Place::CAR, Vec3::new(at.0, at.1, at.2)),
+                "{at:?}"
+            );
         }
         // Out of the window, up before the eyes, in the lap, at the chest, behind.
         for at in [
@@ -450,20 +497,63 @@ mod tests {
             (-0.15, 0.08, -0.35),
             (-0.2, -0.3, -0.3),
         ] {
-            assert!(!by_the_wheel(false, Vec3::new(at.0, at.1, at.2)), "{at:?}");
+            assert!(
+                !by_the_wheel(false, Place::CAR, Vec3::new(at.0, at.1, at.2)),
+                "{at:?}"
+            );
         }
         // It does not flicker at the edge.
         let edge = Vec3::new(-0.35, 0.45, -0.35);
-        assert!(!by_the_wheel(false, edge) && by_the_wheel(true, edge));
-        assert!(!by_the_wheel(true, Vec3::new(f32::NAN, 0.4, -0.3)));
+        assert!(!by_the_wheel(false, Place::CAR, edge) && by_the_wheel(true, Place::CAR, edge));
+        assert!(!by_the_wheel(
+            true,
+            Place::CAR,
+            Vec3::new(f32::NAN, 0.4, -0.3)
+        ));
         // The word for the host, and that it goes stale.
         let rim = Some(Vec3::new(-0.19, 0.45, -0.35));
-        assert!(left_hand(rim, 1_000_000) && !left_hand(rim, 1_020_000));
+        assert!(left_hand(rim, Place::CAR, 1_000_000) && !left_hand(rim, Place::CAR, 1_020_000));
         assert_eq!(flags(1_100_000), GAME_AT_WHEEL);
         assert_eq!(flags(1_500_000), 0);
-        left_hand(rim, 1_600_000);
-        left_hand(None, 1_620_000);
+        left_hand(rim, Place::CAR, 1_600_000);
+        left_hand(None, Place::CAR, 1_620_000);
         assert_eq!(flags(1_620_000), 0);
+    }
+
+    #[test]
+    fn the_place_grows_with_the_games_own_hands() {
+        let v = Vec3::new;
+        // A lorry (measured in the game): the hand where the game has its own, and lower on the rim.
+        let lorry = Place::CAR.with([v(-0.34, 0.20, -0.58), v(0.24, 0.17, -0.58)]);
+        for at in [
+            v(-0.36, 0.20, -0.58),
+            v(-0.34, 0.12, -0.62),
+            v(0.0, 0.12, -0.70),
+        ] {
+            assert!(
+                !by_the_wheel(false, Place::CAR, at) && by_the_wheel(false, lorry, at),
+                "{at:?}"
+            );
+        }
+        // The window and the lap stay out of it.
+        for at in [
+            v(-0.55, 0.35, -0.20),
+            v(-0.15, 0.20, -0.80),
+            v(-0.15, 0.03, -0.40),
+        ] {
+            assert!(!by_the_wheel(true, lorry, at), "{at:?}");
+        }
+        // A car's hands (measured too) hardly change it.
+        let car = Place::CAR.with([v(-0.13, 0.34, -0.13), v(0.16, 0.08, -0.48)]);
+        assert!(car.side == Place::CAR.side && car.low > -0.63);
+        // A hand on the door, on the lap or unknown does not count.
+        let off = [
+            v(-0.50, 0.20, -0.30),
+            v(0.20, 0.20, -0.70),
+            v(f32::NAN, 0.2, -0.3),
+        ];
+        assert_eq!(Place::CAR.with([off[0], off[1]]), Place::CAR);
+        assert_eq!(Place::CAR.with([off[2], v(0.0, 0.0, 0.0)]), Place::CAR);
     }
 
     #[test]
