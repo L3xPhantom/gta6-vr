@@ -2958,6 +2958,13 @@ pub fn own_hands() -> [Vec3; 2] {
     [0, 1].map(|k: usize| load3(&OWN_HAND[k]))
 }
 
+/// Another vehicle: where the hands were in the last one says nothing of this one's wheel.
+pub fn forget_own_hands() {
+    for h in &OWN_HAND {
+        store3(h, Vec3::new(f32::NAN, f32::NAN, f32::NAN));
+    }
+}
+
 pub fn gun_hand() -> usize {
     GUN_HAND.load(Ordering::Relaxed)
 }

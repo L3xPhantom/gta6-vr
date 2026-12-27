@@ -4559,6 +4559,7 @@ impl Frame {
         // Read once per vehicle.
         if veh.unwrap_or(0) != self.ride_veh {
             self.ride_veh = veh.unwrap_or(0);
+            pose::forget_own_hands();
             self.ride = ride::of(self.ride_veh);
             let line = alloc::format!("rides {:?}", self.ride);
             self.car_say(line);
@@ -7790,9 +7791,11 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             return Ok(Flow::Continue);
         }
         let Some(lost) = FRAME.with(|f| {
-            let seat = (f.ride_veh, f.eye.kept());
+            // (Not while getting in: the eye point is still the one on foot.)
+            let sat = f.ride_veh != 0 && !f.car_following;
+            let seat = f.eye.kept().filter(|_| sat).map(|e| (f.ride_veh, e));
             f.unpublish();
-            f.seat_eye = seat.1.filter(|_| seat.0 != 0).map(|e| (seat.0, e));
+            f.seat_eye = seat;
             f.lost.take()
         }) else {
             shared.borrow_mut().wheel = false;

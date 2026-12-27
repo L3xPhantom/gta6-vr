@@ -78,7 +78,7 @@ const WHEEL_ROUND_M: [f32; 3] = [0.08, 0.08, 0.14];
 /// the gear lever) does not count.
 const WHEEL_MOST_M: [f32; 3] = [0.42, 0.10, -0.74];
 const OWN_SIDE_M: f32 = 0.40;
-const OWN_LOW_M: f32 = -0.64;
+const OWN_LOW_M: f32 = -0.60;
 /// The word counts while the hook calls go on (us).
 const WHEEL_FRESH_US: u64 = 350_000;
 static AT_WHEEL_US: AtomicU64 = AtomicU64::new(0);
@@ -543,9 +543,10 @@ mod tests {
         ] {
             assert!(!by_the_wheel(true, lorry, at), "{at:?}");
         }
-        // A car's hands (measured too) hardly change it.
+        // A car's hands (measured too): only nearer, where its rim is; the lap is out of it.
         let car = Place::CAR.with([v(-0.13, 0.34, -0.13), v(0.16, 0.08, -0.48)]);
-        assert!(car.side == Place::CAR.side && car.low > -0.63);
+        assert!(car.side == Place::CAR.side && car.near == 0.10 && car.low > -0.63);
+        assert!(!by_the_wheel(true, car, v(-0.15, 0.25, -0.70)));
         // A hand on the door, on the lap or unknown does not count.
         let off = [
             v(-0.50, 0.20, -0.30),
