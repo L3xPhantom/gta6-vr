@@ -2560,6 +2560,8 @@ struct Frame {
     pull: lookback::Pull,
     back: bool,
     round_us: u64,
+    /// When the turning of the game's camera under the view was last looked at (us).
+    align_call_us: u64,
     prev_gp: Option<f32>,
     car_turn_us: u64,
     /// 0.9.146 (`aim_hold`): a trigger held at the last call, when one last went down (us; 0
@@ -2805,6 +2807,7 @@ impl Frame {
             pull: lookback::Pull::NEW,
             back: false,
             round_us: 0,
+            align_call_us: 0,
             prev_gp: None,
             car_turn_us: 0,
             aim_trig: false,
@@ -2863,6 +2866,8 @@ impl Frame {
         self.applied_off = None;
         self.cam_off = None;
         self.view_yaw = None;
+        self.pull = lookback::Pull::NEW;
+        self.back = false;
         self.prev_at = None;
         self.last_world = None;
         self.live = false;
@@ -3564,9 +3569,18 @@ impl Frame {
             self.aligning_since = now_us.max(1);
             self.prev_gp = Some(body_yaw);
             self.round_us = now_us.max(1);
+            // Whether there is room to turn round the eyes was asked for another way of facing:
+            // on the spot until the timer has asked again.
+            TURN_ROOM.store(false, Ordering::Relaxed);
             self.car_say(String::from("turned round on foot (right stick)"));
         }
         // On foot after getting out: the game's camera turned (its right stick) towards the view.
+        // (Not counting the time it could not: the weapon wheel open, or no call at all, a menu.)
+        let gap = now_us.saturating_sub(self.align_call_us);
+        self.align_call_us = now_us;
+        if self.aligning_since != 0 && (wheel || gap > AIM_GAP_US) {
+            self.aligning_since = (self.aligning_since + gap).min(now_us);
+        }
         if self.aligning_since != 0 {
             if vf.is_some()
                 || self.car_off.abs() < car::ALIGN_DONE
@@ -4738,6 +4752,9 @@ impl Frame {
             && headset
             && !self.config.larpvr_view
             && self.wheel == wheel::Phase::Off
+            // (The host's word comes before the wheel is seen to open; the markers' too.)
+            && !self.hands.wheel()
+            && !self.hands.map()
             && !vrmenu::is_open()
             && !phone::out(now_us)
             && if seated {

@@ -75,7 +75,7 @@ impl Pull {
         }
         if x.abs() < REARM && y.abs() < REARM {
             self.armed = true;
-        } else if x.abs() >= PULL {
+        } else if x.abs() >= LET_GO && x.abs() > y.abs() {
             // Gone to a side first: a turn, wherever it goes from there.
             self.armed = false;
         }
@@ -123,6 +123,11 @@ mod tests {
         assert_eq!(p.step(Some([0.7, -0.7])), (false, false));
         assert_eq!(p.step(Some([0.95, -0.1])), (false, false));
         assert_eq!(p.step(Some([0.2, -0.95])), (false, false));
+        p.step(Some([0.0, 0.0]));
+        // Not a whole push either.
+        p.step(Some([0.72, -0.1]));
+        p.step(Some([0.6, -0.5]));
+        assert_eq!(p.step(Some([0.3, -0.9])), (false, false));
         p.step(Some([0.0, 0.0]));
         assert_eq!(p.step(Some([f32::NAN, -1.0])), (false, false));
     }
