@@ -19,8 +19,9 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 > **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New in 0.9.195
+### New in 0.9.195 and 0.9.196
 
+- **The game's markers in the world** (right stick pressed in and held down): the ring to aim with is shown, and the right trigger sets the destination without a shot.
 - **The weapon wheel opens with the left hand in front of the chest too**: it brought out food there. Food now only comes out when the closed hand goes up to the mouth right away, and an empty holster no longer takes the grip.
 
 ### New in 0.9.194

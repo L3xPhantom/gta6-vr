@@ -580,7 +580,7 @@ const HANDS_STICK: u32 = 1 << 16;
 const HANDS_WHEEL: u32 = 1 << 19;
 /// VRH1 flag (host 0.5.77): the left hand holds the steering wheel (its grip is not told then).
 const HANDS_STEERS: u32 = 1 << 20;
-/// VRH1 flag (host 0.5.82): the direction pad is held down: the game shows its big map.
+/// VRH1 flag (host 0.5.82): the direction pad is held down: the game shows its markers.
 const HANDS_MAP: u32 = 1 << 21;
 /// Held this long the view is given up for the wheel: a short press only draws or puts away.
 const WHEEL_AFTER_US: u64 = 250_000;
@@ -703,7 +703,7 @@ impl HandsLink {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_WHEEL != 0
     }
 
-    /// Down is held on the direction pad (host 0.5.82): the big map over the picture, once held.
+    /// Down is held on the direction pad (host 0.5.82): the markers in the world, once held.
     fn map(&self) -> bool {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_MAP != 0
     }
@@ -7699,8 +7699,8 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
 }
 
 /// The weapon wheel in the 3D view (wheel.rs), one run of the timer. Whether the wheel has to go
-/// on the flat screen; `None`: [`FRAME`] was taken. (0.9.196) The same for the big `map`, which is
-/// taken to be there while its button is held.
+/// on the flat screen; `None`: [`FRAME`] was taken. (0.9.196) The same for the markers in the
+/// world (`map`), which are taken to be there while its button is held.
 fn wheel_step(
     g: &Game<'_>,
     shared: &Shared,
@@ -7766,7 +7766,7 @@ fn wheel_step(
             let _ = g.stop_rendering_cameras(0);
             viper::log!(
                 "vr wheel: our own view is on the picture ({deg:.1} deg and {far:.3} m from the camera's); the camera is off for the {}",
-                if map { "big map" } else { "wheel" }
+                if map { "markers" } else { "wheel" }
             );
         }
         wheel::Do::CameraOn => {
@@ -7866,8 +7866,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // on without it (wheel.rs). Without the setting, or if anything there is not as expected, the
     // view is given up too, as in a cutscene: the host shows the flat screen, with the wheel on it.
     let now_us = viper_rt::sys::now_us();
-    // 0.9.196: the same with the big map over the picture (down held on the direction pad): under a
-    // script camera the game draws only the marks on it, without the streets.
+    // 0.9.196: the same with the markers in the world (down held on the direction pad): under a
+    // script camera the game does not offer all that goes with them.
     let (held, map) = FRAME
         .with(|f| {
             let wheel = f.hands.wheel();
@@ -7941,7 +7941,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
                 if menu {
                     "the game's menu"
                 } else if map {
-                    "the big map"
+                    "the markers"
                 } else {
                     "the weapon wheel"
                 }
