@@ -396,10 +396,13 @@ impl Track {
         line
     }
 
-    /// The game stood still (its menu) while the ped was getting in or out: the head is followed
-    /// from now on for as long as after a change.
-    pub fn again(&mut self, now_us: u64) {
-        self.changed_us = now_us.max(1);
+    /// The game stood still (its menu) for `us` while the ped was getting in or out: that time does
+    /// not count, and the head is followed for as long as was left. (Taken sooner or later in the
+    /// ped's moves than usual, the seat's eye point is another one.)
+    pub fn stood_still(&mut self, us: u64) {
+        if self.changed_us != 0 {
+            self.changed_us += us;
+        }
         self.follow = None;
     }
 
@@ -533,9 +536,11 @@ mod tests {
         t.step(false, None, 1_000_000);
         t.step(true, None, 2_000_000);
         assert!(t.following(2_900_000) && !t.following(8_000_000));
-        t.again(8_000_000);
+        // The menu from 2.9 s to 8 s.
+        t.stood_still(5_100_000);
         t.step(true, None, 8_020_000);
-        assert!(t.following(8_000_000 + FOLLOW_US - 1) && !t.following(8_000_000 + FOLLOW_US));
+        let left = FOLLOW_US - 900_000;
+        assert!(t.following(8_000_000 + left - 1) && !t.following(8_000_000 + left));
     }
 
     #[test]
