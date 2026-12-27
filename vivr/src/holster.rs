@@ -375,22 +375,52 @@ pub fn settings_line() -> String {
     )
 }
 
+/// Where the left hand is for a magazine (twohand.rs): at the waist, or in a holster that is not
+/// the left hip's.
+static AT_WAIST: AtomicBool = AtomicBool::new(false);
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
+/// The wrist this far below the eyes and this near the body's middle is at the waist (m).
+const WAIST_M: f32 = 0.50;
+const WAIST_OUT_M: f32 = 0.45;
+
+fn waist(rel: Vec3) -> bool {
+    rel.is_finite() && rel.z < -WAIST_M && rel.x * rel.x + rel.y * rel.y < WAIST_OUT_M * WAIST_OUT_M
+}
+
+/// (0.9.194) The left hand on foot: at the waist, and in a holster that is not the left hip's.
+pub fn left_at() -> (bool, bool) {
+    (
+        AT_WAIST.load(Ordering::Relaxed),
+        ELSEWHERE.load(Ordering::Relaxed),
+    )
+}
+
 /// On a hook call with the arms' goals: each hand's wrist goal and the eyes, in the ped's axes
 /// from its origin (as `pose::set_goals` gets them), and each grip.
 pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<f32>; 2]) {
     CAR_FOOT.store(true, Ordering::Relaxed);
-    if !ON.load(Ordering::Relaxed) {
-        return;
-    }
     let size = f32::from_bits(SIZE.load(Ordering::Relaxed));
     let rel = goals.map(|g| g.map(|g| g - eyes));
+    AT_WAIST.store(rel[0].is_some_and(waist), Ordering::Relaxed);
+    if !ON.load(Ordering::Relaxed) {
+        ELSEWHERE.store(false, Ordering::Relaxed);
+        return;
+    }
+    let elsewhere = rel[0]
+        .and_then(|r| place_of(r, 0, None, size))
+        .is_some_and(|p| p != Place::LeftHip);
+    ELSEWHERE.store(elsewhere, Ordering::Relaxed);
     let Some((inside, grab)) = GESTURE.with(|g| g.step(now_us, rel, grip, size)) else {
         return;
     };
     let flags =
         if inside[0] { GAME_HOLSTER_L } else { 0 } | if inside[1] { GAME_HOLSTER_R } else { 0 };
     FLAGS.store(u64::from(flags) | (now_us / 1000) << 32, Ordering::Relaxed);
-    if let Some(g) = grab {
+    // The left hand at its hip with a gun that has room in the other: that grip takes a magazine.
+    let belt = |g: &Grab| {
+        g.hand == 0 && g.place == Place::LeftHip && crate::twohand::belt_claims(now_us)
+    };
+    if let Some(g) = grab.filter(|g| !belt(g)) {
         GRAB_CODE.store(
             (g.place as u32 + 1) | (g.hand as u32) << 8,
             Ordering::Relaxed,
@@ -1254,6 +1284,14 @@ mod tests {
 
     fn v(x: f32, y: f32, z: f32) -> Vec3 {
         Vec3::new(x, y, z)
+    }
+
+    #[test]
+    fn the_waist_is_below_the_food_and_near_the_body() {
+        assert!(waist(Place::LeftHip.shape().0) && waist(v(-0.30, 0.15, -0.60)));
+        // The food's pocket, a hand out ahead on a table, one on a gun held up.
+        assert!(!waist(v(-0.15, 0.05, -0.36)) && !waist(v(-0.1, 0.6, -0.6)));
+        assert!(!waist(v(0.0, 0.35, -0.3)));
     }
 
     #[test]

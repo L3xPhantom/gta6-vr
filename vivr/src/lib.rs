@@ -4049,7 +4049,9 @@ impl Frame {
                     && if k == 1 {
                         !t.armed && !phone::out(now_us)
                     } else {
-                        twohand::holding(now_us) <= 0.0 && !twohand::magazine(now_us).0
+                        twohand::holding(now_us) <= 0.0
+                            && !twohand::magazine(now_us).0
+                            && !twohand::belt_claims(now_us)
                     }
                     && (grab::holds(k) || !holster::inside(now_us, k));
                 food_free[k] = free;

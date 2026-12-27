@@ -62,6 +62,8 @@ En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y despué
 
 <img src="guide/es/reload.svg" alt="Recargar a mano" width="900">
 
+Baja la mano izquierda al cinturón y **cierra el agarre** para coger un cargador. Mantenlo cerrado y llévalo al arma. Si abres la mano por el camino, lo sueltas.
+
 Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Game** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego.
 
 **Cada arma a su manera** (todo se puede apagar en menú VR > **Weapons** > **Reloading**):

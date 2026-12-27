@@ -191,6 +191,11 @@ pub fn holds(k: usize) -> bool {
     STATE.load(Ordering::Relaxed) & (4 << k) != 0
 }
 
+/// Something in reach of that empty hand.
+pub fn near(k: usize) -> bool {
+    STATE.load(Ordering::Relaxed) & (1 << k) != 0
+}
+
 /// The VRG1 flags now.
 pub fn flags() -> u32 {
     let s = STATE.load(Ordering::Relaxed);

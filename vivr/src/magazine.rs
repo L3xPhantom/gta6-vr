@@ -150,10 +150,7 @@ pub fn drops_on() -> bool {
 pub fn set_drops(on: bool) {
     DROPS.store(on, Ordering::Relaxed);
 }
-/// No magazine in it, or an empty one.
-pub fn none_in() -> bool {
-    empty() || ejected()
-}
+/// No round in it.
 pub fn empty() -> bool {
     EMPTY.load(Ordering::Relaxed)
 }
@@ -177,6 +174,11 @@ pub fn can_eject(hash: u32) -> bool {
 }
 pub fn eject(hash: u32) {
     EJECTED.store(hash, Ordering::Relaxed);
+}
+
+/// The gun in the hand has room for rounds and there are some to put in.
+pub fn room() -> bool {
+    ROOM.load(Ordering::Relaxed)
 }
 
 /// The gun wants a magazine: few rounds left, or one is already on its way in the hand.

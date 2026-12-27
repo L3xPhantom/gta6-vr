@@ -278,6 +278,13 @@ pub fn set_input(now_us: u64, hands: [Option<(f32, f32, Option<u32>)>; 2], armed
     }
 }
 
+/// The left controller's grip (0 to 1), if it was told a moment ago.
+pub fn left_grip(now_us: u64) -> Option<f32> {
+    let at = IN_US[0].load(Ordering::Acquire);
+    (at != 0 && now_us.saturating_sub(at) < 500_000)
+        .then(|| f32::from_bits(IN_GRIP[0].load(Ordering::Relaxed)))
+}
+
 /// How much hand `k` holds a weapon's barrel now (0 to 1, the two-hand hold, twohand.rs): its
 /// fingers close round it by that much whatever the controller's grip says, until it is not told
 /// so for a while.

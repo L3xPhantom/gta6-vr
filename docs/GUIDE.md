@@ -119,8 +119,8 @@ menu > Controllers > "Weapon wheel in 3D".
 
 <img src="guide/reload.svg" alt="Reloading: left hand down to the belt, magazine up, into the gun" width="900">
 
-- **Reload by hand:** with the left hand, reach down to the belt for a magazine, then bring it
-  to the gun. A ring shows where to go: amber means "over there", green means "you are there"
+- **Reload by hand:** with the left hand, reach down to the belt and close the grip to take a magazine.
+  Keep it closed and bring the magazine to the gun; open your hand on the way and you drop it. A ring shows where to go: amber means "over there", green means "you are there"
   (menu > Game > "Guide lights"). On foot the game no longer reloads for you; to have that back, turn
   off Weapons > Reloading > "Reload only by hand". In a vehicle the game reloads as always.
 - **Each gun its own way** (menu > Weapons > Reloading, each can be turned off):

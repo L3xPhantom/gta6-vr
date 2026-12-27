@@ -356,7 +356,7 @@ static RELOADING: &[Item] = &[
         "With no rounds left, the empty magazine falls out of the gun and leaves it ready for the new one."),
     flag("Reload sounds", "reload_sounds", M, true, "The game's magazine sounds when you reload by hand."),
     flag("Reload only by hand", "reload_only_hand", M, true,
-        "The game no longer reloads for you: take a magazine from your belt with your left hand and put it in the gun."),
+        "The game no longer reloads for you: close your left grip at your belt to take a magazine, and put it in the gun."),
     flag("Pull the slide", "rack_slide", M, true,
         "A pistol loaded from empty: draw the slide back with your left hand before you can fire."),
     flag("Pull the bolt", "pull_bolt", M, true,
