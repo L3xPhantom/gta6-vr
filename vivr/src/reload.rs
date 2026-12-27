@@ -96,6 +96,41 @@ impl Menu {
     }
 }
 
+/// The game's clock standing still is a menu too (0.9.194): its big map was up for two minutes with
+/// `MENU_OPEN_RVA` not 1, and the host made every B bullet time, so B did not close it. In play the
+/// clock moves with every picture; in the weapon wheel it only goes slower.
+#[derive(Clone, Copy, Debug)]
+struct Still {
+    clock: u32,
+    since_us: u64,
+    /// Runs in a row that read the same clock (one long picture is not a menu).
+    runs: u8,
+}
+
+const STILL_US: u64 = 300_000;
+const STILL_RUNS: u8 = 6;
+
+impl Still {
+    const NEW: Still = Still {
+        clock: 0,
+        since_us: 0,
+        runs: 0,
+    };
+
+    fn step(&mut self, clock: u32, now_us: u64) -> bool {
+        if self.since_us == 0 || clock != self.clock {
+            *self = Still {
+                clock,
+                since_us: now_us.max(1),
+                runs: 0,
+            };
+            return false;
+        }
+        self.runs = self.runs.saturating_add(1);
+        self.runs >= STILL_RUNS && now_us.saturating_sub(self.since_us) >= STILL_US
+    }
+}
+
 /// Starts the watch (once per load), ten times a second.
 pub fn start(g: &Game<'_>) {
     if STARTED.swap(true, Ordering::AcqRel) {
@@ -112,13 +147,28 @@ pub fn start(g: &Game<'_>) {
         Ok(Flow::Continue)
     });
     let mut menu = Menu::NEW;
+    let mut still = Still::NEW;
+    let mut by_clock = false;
     g.every(5, move |g| {
         // Here and not in VR's own timer: with VR off that one stops, and the host would go on with
         // the last word (the menu open).
-        crate::viewport::set_paused(menu.step(
+        let said = menu.step(
             crate::synced::game_paused(),
             crate::arsenal::has_scope(weapon()) && crate::aims_now(),
-        ));
+        );
+        let stopped = still.step(crate::game_timer(), viper_rt::sys::now_us());
+        crate::viewport::set_paused(said || stopped);
+        if by_clock != (stopped && !said) {
+            by_clock = !by_clock;
+            viper::log!(
+                "vr: the game's clock {}",
+                if by_clock {
+                    "stands still and it names no menu: taken for one (its map)"
+                } else {
+                    "goes on, or it names the menu itself"
+                }
+            );
+        }
         let _ = crate::throw::tick(g);
         let _ = crate::grab::tick(g);
         let _ = crate::food::tick(g);
@@ -360,6 +410,8 @@ pub fn note() -> alloc::string::String {
         + &crate::action::note()
         + &crate::offhand::note()
         + &crate::handback::note()
+        + &crate::spread::note()
+        + &crate::recoil::note()
         + &crate::throw::note()
         + &crate::grab::note()
         + &crate::door::note()
@@ -371,6 +423,21 @@ pub fn note() -> alloc::string::String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_that_stands_still_is_a_menu() {
+        let mut c = Still::NEW;
+        // Play, and the slow clock of the weapon wheel (a picture every 22 ms).
+        assert!((0..100u32).all(|i| !c.step(1000 + i * 8, u64::from(i + 1) * 22_000)));
+        let (at, t0) = (1000 + 99 * 8, 100 * 22_000);
+        // One picture that takes 0.8 s, and the clock goes on.
+        assert!(!c.step(at, t0 + 800_000) && !c.step(at + 33, t0 + 822_000));
+        // The map: known within half a second, and over with the first new time.
+        let t1 = t0 + 822_000;
+        let seen = (1..100u64).position(|i| c.step(at + 33, t1 + i * 22_000));
+        assert!(seen.is_some_and(|i| (12..=15).contains(&i)), "{seen:?}");
+        assert!(c.step(at + 33, t1 + 60_000_000) && !c.step(at + 34, t1 + 60_022_000));
+    }
 
     #[test]
     fn the_games_own_scope_is_no_menu() {

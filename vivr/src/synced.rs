@@ -112,18 +112,25 @@ fn ok(base: usize) -> bool {
     }
 }
 
-/// Build 1.0.2.1: 1 while the game's own menu (its map too) is open. Found by comparing the game's
-/// data with the menu open and closed, three times each; the menu's code (0x40c6c6d) sets it.
-/// `USER_PAUSE_RVA` stays 0 there.
-const MENU_OPEN_RVA: usize = 0x099A_815A;
+/// Build 1.0.2.1: both 1 while the game's own menu (its map too) is open, 0 with it closed. Found by
+/// comparing the game's data with the menu open and closed, three times each. `USER_PAUSE_RVA`
+/// stays 0 there.
+///
+/// The first is the game's "the player cannot do that now" (0x40c6bd0): it is 1 in a jump, a fall
+/// and a scope as well (Axel's game, 26-12-2026: the VR view was given up in every jump). The
+/// second is the game being paused (0x3a1ac50 keeps it, for whatever reason it is).
+const MENU_OPEN_RVAS: [usize; 2] = [0x099A_815A, 0x0AB4_2E39];
 
 /// Whether the game's menu or its map is open.
 pub fn game_paused() -> bool {
-    let at = viper_rt::hooks::game_base() + MENU_OPEN_RVA;
-    // SAFETY: the byte is checked readable first.
-    at != MENU_OPEN_RVA
-        && crate::memok::readable(at, 1)
-        && unsafe { core::ptr::read_volatile(at as *const u8) } == 1
+    let base = viper_rt::hooks::game_base();
+    base != 0
+        && MENU_OPEN_RVAS.iter().all(|rva| {
+            let at = base + rva;
+            // SAFETY: the byte is checked readable first.
+            crate::memok::readable(at, 1)
+                && unsafe { core::ptr::read_volatile(at as *const u8) } == 1
+        })
 }
 
 unsafe fn paused(base: usize) -> bool {

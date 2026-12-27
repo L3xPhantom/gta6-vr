@@ -39,6 +39,9 @@ pub(crate) const HANDS_LEFT_STICK: u32 = 1 << 18;
 /// VRH1 flag (0.5.40): the left grip is the game's LB, pressed with the right stick held: the mod
 /// gives the screen up while it is held (the weapon wheel).
 pub(crate) const HANDS_WHEEL: u32 = 1 << 19;
+/// VRH1 flag (0.5.77, vivr 0.9.193): the left hand holds the steering wheel (wheel.rs), and its
+/// grip is not told: the mod puts away the gun it had.
+pub(crate) const HANDS_STEERS: u32 = 1 << 20;
 /// A hand's buttons (hand+36): pressed A or X, B or Y, the stick, the menu (left only); touched
 /// A or X, B or Y, the stick, the trigger, the thumb rest.
 pub(crate) const BTN_FACE1: u32 = 1;
@@ -314,6 +317,7 @@ pub(crate) fn publish_hands(
     left_stick: Option<[f32; 2]>,
     buttons: bool,
     wheel: bool,
+    steers: bool,
     time_us: u64,
     head_seq: u32,
     frame: u32,
@@ -340,7 +344,9 @@ pub(crate) fn publish_hands(
         } else {
             0
         };
-        let pressed = if buttons { HANDS_BUTTONS } else { 0 } | if wheel { HANDS_WHEEL } else { 0 };
+        let pressed = if buttons { HANDS_BUTTONS } else { 0 }
+            | if wheel { HANDS_WHEEL } else { 0 }
+            | if steers { HANDS_STEERS } else { 0 };
         wr32(
             p,
             12,

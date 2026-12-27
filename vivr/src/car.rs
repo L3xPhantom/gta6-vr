@@ -70,6 +70,11 @@ const WHEEL_AHEAD_M: [f32; 2] = [0.18, 0.80];
 const WHEEL_UP_M: [f32; 2] = [-0.60, -0.08];
 /// Once in it, this much further out still counts (m).
 const WHEEL_KEEP_M: f32 = 0.04;
+/// (0.9.193) This high (m from the eyes) a hand is on the rim only near the middle and well ahead:
+/// to the side or nearer it aims from the window (on a real Quest the grip took the wheel).
+const RAISED_M: f32 = -0.22;
+const RAISED_SIDE_M: f32 = 0.28;
+const RAISED_AHEAD_M: f32 = 0.26;
 /// A lorry's wheel is wider, lower and flatter than a car's: the place grows to hold the game's
 /// own hands with this much round them (m: to the side, nearer, below) ...
 const WHEEL_ROUND_M: [f32; 3] = [0.08, 0.08, 0.14];
@@ -121,7 +126,9 @@ impl Place {
 /// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
 pub fn by_the_wheel(was: bool, place: Place, at: Vec3) -> bool {
     let k = if was { WHEEL_KEEP_M } else { 0.0 };
+    let raised = at.z > RAISED_M + k;
     at.is_finite()
+        && (!raised || at.x.abs() <= RAISED_SIDE_M + k && at.y >= RAISED_AHEAD_M - k)
         && at.x.abs() <= place.side + k
         && at.y >= place.near - k
         && at.y <= WHEEL_AHEAD_M[1] + k
@@ -136,6 +143,12 @@ pub fn left_hand(at: Option<Vec3>, place: Place, now_us: u64) -> bool {
     let is = at.is_some_and(|at| by_the_wheel(was, place, at));
     AT_WHEEL_US.store(if is { now_us } else { 0 }, Ordering::Relaxed);
     is && !was
+}
+
+/// With the gun out in that hand (`gun`; `quiet`: not just fired) it takes the wheel only low on it:
+/// raised, it aims.
+pub fn may_take(gun: bool, quiet: bool, at: Vec3) -> bool {
+    !gun || (quiet && at.z <= RAISED_M)
 }
 
 fn at_wheel(now_us: u64) -> bool {
@@ -512,6 +525,16 @@ mod tests {
                 "{at:?}"
             );
         }
+        // Raised to aim from the window or beside the face; with the gun out, also over the rim.
+        for at in [(-0.35, 0.33, -0.15), (-0.20, 0.20, -0.15)] {
+            assert!(
+                !by_the_wheel(false, Place::CAR, Vec3::new(at.0, at.1, at.2)),
+                "{at:?}"
+            );
+        }
+        let (over, low) = (Vec3::new(0.0, 0.50, -0.17), Vec3::new(-0.19, 0.45, -0.35));
+        assert!(may_take(false, false, over) && !may_take(true, true, over));
+        assert!(may_take(true, true, low) && !may_take(true, false, low));
         // It does not flicker at the edge.
         let edge = Vec3::new(-0.39, 0.45, -0.35);
         assert!(!by_the_wheel(false, Place::CAR, edge) && by_the_wheel(true, Place::CAR, edge));

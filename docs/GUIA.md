@@ -62,6 +62,8 @@ En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y despué
 
 <img src="guide/es/reload.svg" alt="Recargar a mano" width="900">
 
+Baja la mano izquierda al cinturón y **cierra el agarre** para coger un cargador. Mantenlo cerrado y llévalo al arma. Si abres la mano por el camino, lo sueltas.
+
 Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Game** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego.
 
 **Cada arma a su manera** (todo se puede apagar en menú VR > **Weapons** > **Reloading**):
@@ -73,6 +75,8 @@ Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (
 - **Escopetas y revólveres:** los cartuchos entran de uno en uno.
 
 **Culata virtual:** un arma larga sujeta con las dos manos tiembla menos, como con la culata en el hombro. En menú VR > **Weapons** > **Virtual stock** eliges cuánto (de fábrica, **Medium**) o la apagas.
+
+**Balas rectas:** las balas van justo a donde apunta el arma, sin dispersión. En menú VR > **Weapons** > **Straight bullets**, **Not shotguns** deja abrirse los perdigones de las escopetas y **Off** deja todo como en el juego.
 
 **Mira telescópica:** con un rifle de francotirador, llévalo al ojo y mira a lo largo de él. Verás por la mira, y la bala va a donde está la cruz. Baja el rifle para salir. El aumento va de 2 a 10 en menú VR > **Weapons** > **Scope zoom**, y se apaga en **Rifle scope**.
 
@@ -96,7 +100,7 @@ Pon la mano vacía en la puerta, cierra el agarre cuando vibre el mando y tira o
 
 - Para subir y bajar se usa el botón de siempre del juego.
 - **Volante con las manos:** pon las manos donde está el volante y cierra los agarres. Gíralas como si giraras el volante. Con una basta, y puedes ir cambiando de mano: mientras una lo sujete, el volante sigue girado. Al soltarlo con las dos vuelves a girar con el stick izquierdo. Se apaga en menú VR > **Controllers** > **Steer by hand**.
-- **El agarre izquierdo** coge el volante si esa mano está en el volante, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla. Con esa mano en el volante, su gatillo no dispara. Si quieres el agarre izquierdo solo para la pistola: menú VR > **Controllers** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
+- **El agarre izquierdo** coge el volante si esa mano está en el volante, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla o levantada para apuntar. La pistola se queda en la mano al soltar el agarre, y se guarda cuando esa mano coge el volante, si sueltas el agarre con la mano en el regazo o tras unos 15 a 20 segundos sin usarla (`veh_gun_stays = false` en `vivr.toml`: nada más soltar). Con esa mano en el volante, su gatillo no dispara. Si quieres el agarre izquierdo solo para la pistola: menú VR > **Controllers** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
 - Con una mano en el volante el stick es para acelerar y frenar; solo gira si lo empujas bien hacia un lado.
 - **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante.
 
@@ -141,10 +145,10 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Recenter | Recentrar la vista, como Num 5 |
 | Picture | Campo de visión, tamaño de imagen, 3D y pantalla plana |
 | HUD | Panel del HUD, radar en la muñeca, ocultar la cruz de apuntar y brillo |
-| Controllers | Vibración, zona muerta, tipo de giro, volante con la mano, rueda de armas en 3D y coger cosas |
+| Controllers | Vibración, zona muerta, tipo de giro, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
 | Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y anillos de ayuda |
 | Body | Calibrar, altura, largo de brazos y jugar sentado |
-| Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso, lanzar |
+| Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso y balas rectas |
 | Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba y cartuchos de uno en uno |
 
 ## Archivos de ajustes

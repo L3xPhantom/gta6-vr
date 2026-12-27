@@ -150,10 +150,7 @@ pub fn drops_on() -> bool {
 pub fn set_drops(on: bool) {
     DROPS.store(on, Ordering::Relaxed);
 }
-/// No magazine in it, or an empty one.
-pub fn none_in() -> bool {
-    empty() || ejected()
-}
+/// No round in it.
 pub fn empty() -> bool {
     EMPTY.load(Ordering::Relaxed)
 }
@@ -177,6 +174,11 @@ pub fn can_eject(hash: u32) -> bool {
 }
 pub fn eject(hash: u32) {
     EJECTED.store(hash, Ordering::Relaxed);
+}
+
+/// The gun in the hand has room for rounds and there are some to put in.
+pub fn room() -> bool {
+    ROOM.load(Ordering::Relaxed)
 }
 
 /// The gun wants a magazine: few rounds left, or one is already on its way in the hand.
@@ -684,13 +686,14 @@ unsafe fn read_gun(
     let part = part.map(|(k, at)| (k, at + on_bone));
     let hold = hold
         .map(|v| v + on_bone)
-        .filter(|v| !known.short && v.x > 0.05 && v.z.abs() < 0.08)
-        .map(|v| v.z);
-    viper::log!("vr action: {} ({hash:#010x}): {part:?}, {} bones, goes back {travel:.3} m; the left hand at {hold:?}", known.name, slide.len());
+        .filter(|v| !known.short && v.x > 0.05 && v.z.abs() < 0.08);
+    let (hold, hold_x) = (hold.map(|v| v.z), hold.map(|v| v.x));
+    viper::log!("vr action: {} ({hash:#010x}): {part:?}, {} bones, goes back {travel:.3} m; the left hand at {hold:?}, {hold_x:?} along", known.name, slide.len());
     let info = Info {
         part,
         travel,
         hold,
+        hold_x,
         load: None,
         mouth: None,
     };

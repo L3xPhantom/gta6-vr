@@ -76,6 +76,8 @@ pub struct Info {
     pub travel: f32,
     /// How high its left hand's place is (a long gun).
     pub hold: Option<f32>,
+    /// How far along the gun that place is.
+    pub hold_x: Option<f32>,
     /// Where the left palm is with the magazine at the gun.
     pub load: Option<Vec3>,
     /// Where the magazine goes in, for the ring.
@@ -186,7 +188,7 @@ impl Act {
 /// place, travel, the left hand's height, the palm with the magazine (NaN: not known).
 static GUN: AtomicU32 = AtomicU32::new(0);
 static KIND: AtomicU32 = AtomicU32::new(0);
-static AT: [AtomicU32; 11] = [const { AtomicU32::new(0) }; 11];
+static AT: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
 /// The gun that has no round in its chamber (hash; 0 none).
 static WANTS: AtomicU32 = AtomicU32::new(0);
 /// Told on every pose call with both hands and a gun, and whether the player is on foot.
@@ -245,6 +247,7 @@ pub fn set_gun(hash: u32, info: Option<Info>) {
             mouth.x,
             mouth.y,
             mouth.z,
+            i.hold_x.unwrap_or(f32::NAN),
         ];
         for (to, v) in AT.iter().zip(all) {
             to.store(v.to_bits(), Ordering::Relaxed);
@@ -265,6 +268,11 @@ fn known(hash: u32) -> bool {
 /// How high above the line of the gun's bone the left hand holds `hash` up (m).
 pub fn hold(hash: u32) -> Option<f32> {
     known(hash).then(|| told(4)).filter(|v| v.is_finite())
+}
+
+/// How far along `hash` its left hand's place is.
+pub fn hold_x(hash: u32) -> Option<f32> {
+    known(hash).then(|| told(11)).filter(|v| v.is_finite())
 }
 
 /// Where the left palm is on `hash` with a magazine at its place.

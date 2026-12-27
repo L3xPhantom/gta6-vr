@@ -3162,10 +3162,17 @@ unsafe fn record_seen(weapon: usize, mode: u32) {
     }
     st.n += 1;
     R_STATS.write(st);
-    att_seen(o, db, &h.mine);
+    // (0.9.193) In a vehicle the gun is in the left hand: its bone is that hand's, and what is
+    // learnt of the right hand's hold stays as it is.
+    let car = gun_hand() == 0;
+    if car {
+        car_gun_seen(rd::<usize>(weapon + REC_ENTITY), &rows, place, o, db);
+    } else {
+        att_seen(o, db, &h.mine);
+    }
     // The gun in the hand posed here, for two-handed weapons ([`gun_in_hand`]).
     let (gs, gd) = (in_hand(&h.mine, o), rotate(conj(hm.0), db));
-    if gs.is_finite() && gd.is_finite() && on_line {
+    if !car && gs.is_finite() && gd.is_finite() && on_line {
         GUN_MINE.write(GunMine {
             time_us: now,
             start: [gs.x, gs.y, gs.z],
@@ -3182,7 +3189,9 @@ unsafe fn record_seen(weapon: usize, mode: u32) {
         ),
         None => (0, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.0)),
     };
-    gh_entity(now, weapon, &rows, place, db);
+    if !car {
+        gh_entity(now, weapon, &rows, place, db);
+    }
     // The grip check: the weapon's entity (what is drawn) in the hand posed here.
     if GC_ON.load(Ordering::Relaxed) && on_line && crate::reload::armed(now) {
         if let Some((er, ep)) = ped_axes(rd::<usize>(weapon + REC_ENTITY)) {
@@ -3227,6 +3236,9 @@ static GUN_BONE: AtomicU32 = AtomicU32::new(u32::MAX);
 static GUN_ID: AtomicU32 = AtomicU32::new(0);
 /// The right hand's weapon bone's id (bone 365 of the player, learnt in arma6).
 const GUN_BONE_ID: u32 = 0x7D17_7861;
+/// 0.9.193: the same of the left hand, which holds the gun in a vehicle.
+static CAR_BONE: AtomicU32 = AtomicU32::new(u32::MAX);
+static CAR_ID: AtomicU32 = AtomicU32::new(0);
 /// The gun's direction in the hand's axes as the rest pose places that bone, for the log (f32).
 static GUN_REST_X: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 
@@ -3289,20 +3301,25 @@ unsafe fn grip_learn(skel: usize, n: usize, k: usize, hand: usize, b: usize) -> 
     g.q[k] = q;
     g.t[k] = [t.x, t.y, t.z];
     GRIP.write(g);
-    let x_dir = rotate(q, Vec3::new(1.0, 0.0, 0.0));
-    for (slot, v) in GUN_REST_X.iter().zip([x_dir.x, x_dir.y, x_dir.z]) {
-        slot.store(v.to_bits(), Ordering::Relaxed);
-    }
+    let (bone_note, id_note) = if k == 1 {
+        let x_dir = rotate(q, Vec3::new(1.0, 0.0, 0.0));
+        for (slot, v) in GUN_REST_X.iter().zip([x_dir.x, x_dir.y, x_dir.z]) {
+            slot.store(v.to_bits(), Ordering::Relaxed);
+        }
+        (&GUN_BONE, &GUN_ID)
+    } else {
+        (&CAR_BONE, &CAR_ID)
+    };
     let data: usize = rd(skel + nm::SKEL_DATA_ARRAY);
     let primary = rd::<u32>(skel + nm::SKEL_PRIMARY_BONES) as usize;
     if plausible(data) && b < primary {
         let bones: usize = rd(data + nm::SKEL_DATA_BONES);
         let at = bones + b * nm::BONE_DATA_STRIDE + nm::BONE_DATA_ID_OFF;
         if plausible(bones) && readable(at, 4) {
-            GUN_ID.store(rd::<u32>(at), Ordering::Relaxed);
+            id_note.store(rd::<u32>(at), Ordering::Relaxed);
         }
     }
-    GUN_BONE.store(b as u32, Ordering::Relaxed);
+    bone_note.store(b as u32, Ordering::Relaxed);
     true
 }
 
@@ -3335,7 +3352,7 @@ static GUN_MINE: Seq<GunMine> = Seq::new(GunMine {
 /// hand's fingers not told yet.
 pub fn gun_in_hand() -> Option<crate::twohand::Gun> {
     let now = viper_rt::sys::now_us();
-    if !crate::reload::armed(now) {
+    if !crate::reload::armed(now) || gun_hand() != 1 {
         return None;
     }
     let g = GUN_MINE
@@ -3403,6 +3420,236 @@ fn given_hand(goals: &Goals, k: usize, now: u64, head: Vec3) -> Option<crate::tw
         wrist: v(goals.at[k]),
         turn: (goals.turn[k] != 0).then(|| (v(goals.along[k]), v(goals.thumb[k]))),
     })
+}
+
+// ---- 0.9.193: the gun in the left hand, in a vehicle ----
+//
+// The game turns the gun's bone inside its hand to aim it from the window. With the hand where the
+// player's is, the gun came out of the fist and did not point where the hand does (seen on
+// a real Quest, 2026-12-27). It is kept in the hand like the right one's: the same hold, mirrored.
+
+/// For the log: how the drawn gun sits on that bone (its place, its x and its z), and how far (deg)
+/// the game had turned the bone away from the hold, most.
+static CAR_SITS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
+static CAR_OFF_DEG: AtomicU32 = AtomicU32::new(0);
+/// The skeleton and the bone (xor) that could not be learnt.
+static CAR_CANT: AtomicUsize = AtomicUsize::new(0);
+
+/// The gun's bone in the hand's axes: as this mod last wrote it, and as the game last had it.
+#[derive(Clone, Copy)]
+struct CarRel {
+    have: u32,
+    wrote: [f32; 7],
+    game: [f32; 7],
+}
+static CAR_REL: Seq<CarRel> = Seq::new(CarRel {
+    have: 0,
+    wrote: [0.0; 7],
+    game: [0.0; 7],
+});
+
+/// Is the left hand the one that keeps the gun (in a vehicle; setting `grip_game`)?
+pub fn car_holds() -> bool {
+    gun_hand() == 0 && GH_ON.load(Ordering::Relaxed)
+}
+
+/// Hand `k`'s own directions in its bone's axes (along the fingers, the thumb's side), as the rest
+/// pose has them.
+pub fn rest_axes(k: usize) -> Option<[f32; 6]> {
+    let rig = RIG.read()?;
+    let arm = rig.arms.get(k).filter(|a| a.ok != 0)?;
+    (arm.rest_axes_ok != 0).then_some(arm.rest_axes)
+}
+
+fn flat7(x: Xform) -> [f32; 7] {
+    [x.q[0], x.q[1], x.q[2], x.q[3], x.t.x, x.t.y, x.t.z]
+}
+
+/// The bone of the player's left hand that weapon hangs from, by the game's own table.
+unsafe fn car_bone_of(entity: usize) -> Option<u16> {
+    crate::offhand::bone_of(entity, PLAYER.load(Ordering::Relaxed))
+}
+
+/// The gun's bone of hand `k` if it is the one that holds the gun in a vehicle, once learnt.
+fn car_grip(k: usize, grip: Option<&Grip>, n: u32) -> Option<u16> {
+    let g = grip.filter(|_| k == 0 && car_holds())?;
+    (g.ok[0] != 0 && u32::from(g.bone[0]) < n).then_some(g.bone[0])
+}
+
+/// The gun's bone as the game has it (`bone`, with its hand at `hand`). Where the game did not pose
+/// it again it is still as written here: then as the game last had it in the hand.
+fn car_game(hand: Xform, bone: Xform) -> Xform {
+    let rel = Xform {
+        q: qmul(conj(hand.q), bone.q),
+        t: rotate(conj(hand.q), bone.t - hand.t),
+    };
+    let mut kept = CAR_REL.read().unwrap_or(CarRel {
+        have: 0,
+        wrote: [0.0; 7],
+        game: [0.0; 7],
+    });
+    let (wq, wt) = hand_of(&kept.wrote);
+    if kept.have == 2 && turn_deg(rel.q, wq) < 0.5 && (rel.t - wt).length() < 0.002 {
+        let (q, t) = hand_of(&kept.game);
+        return Xform {
+            q: qmul(hand.q, q),
+            t: hand.t + rotate(hand.q, t),
+        };
+    }
+    kept.game = flat7(rel);
+    kept.have = kept.have.max(1);
+    CAR_REL.write(kept);
+    bone
+}
+
+/// The gun's bone was written at `bone` with the hand at `hand`.
+fn car_wrote(hand: Xform, bone: Xform) {
+    if let Some(mut kept) = CAR_REL.read().filter(|k| k.have != 0) {
+        kept.wrote = flat7(Xform {
+            q: qmul(conj(hand.q), bone.q),
+            t: rotate(conj(hand.q), bone.t - hand.t),
+        });
+        kept.have = 2;
+        let off = turn_deg(kept.wrote_q(), kept.game_q());
+        if off.is_finite() && off > f32::from_bits(CAR_OFF_DEG.load(Ordering::Relaxed)) {
+            CAR_OFF_DEG.store(off.to_bits(), Ordering::Relaxed);
+        }
+        CAR_REL.write(kept);
+    }
+}
+
+impl CarRel {
+    fn wrote_q(&self) -> [f32; 4] {
+        hand_of(&self.wrote).0
+    }
+    fn game_q(&self) -> [f32; 4] {
+        hand_of(&self.game).0
+    }
+}
+
+/// How a hand holds a gun (its bone's turn and place in the hand's axes) as the other hand would:
+/// `from`, `to`: the two hands' own axes (along the fingers, then the thumb's side). The gun is the
+/// same one, not its mirror image: its barrel and its top are mirrored, its side follows.
+fn mirror_hold(q: [f32; 4], t: Vec3, from: &[f32; 6], to: &[f32; 6]) -> Option<([f32; 4], Vec3)> {
+    let frame = |a: &[f32; 6]| {
+        crate::twohand::frame((Vec3::new(a[0], a[1], a[2]), Vec3::new(a[3], a[4], a[5])))
+    };
+    let (f, g) = (frame(from)?, frame(to)?);
+    let over = |v: Vec3| g[0] * v.dot(f[0]) + g[1] * v.dot(f[1]) - g[2] * v.dot(f[2]);
+    let x = unit(over(rotate(q, Vec3::new(1.0, 0.0, 0.0))))?;
+    let y = unit(over(rotate(q, Vec3::new(0.0, 1.0, 0.0))))?;
+    let z = Vec3::new(
+        x.y * y.z - x.z * y.y,
+        x.z * y.x - x.x * y.z,
+        x.x * y.y - x.y * y.x,
+    );
+    let (q, t) = (unit_q(quat_of(&[x, y, z]))?, over(t));
+    t.is_finite().then_some((q, t))
+}
+
+/// How the left hand keeps the gun in a vehicle: as the right one holds that weapon (learnt, or as
+/// the game holds guns), mirrored; the rest pose's if the hands' axes are not known.
+fn car_hold(gr: &Grip, right: &Arm, left: &Arm) -> ([f32; 4], Vec3) {
+    let hash = GH_WEAPON.load(Ordering::Relaxed);
+    let (q, t) = GH
+        .with(|s| {
+            s.slots
+                .iter()
+                .find(|sl| sl.hash == hash && hash != 0)
+                .and_then(|sl| sl.learnt())
+        })
+        .unwrap_or_else(gh_game);
+    (right.rest_axes_ok != 0 && left.rest_axes_ok != 0)
+        .then(|| mirror_hold(q, t, &right.rest_axes, &left.rest_axes))
+        .flatten()
+        .unwrap_or((gr.q[0], Vec3::new(gr.t[0][0], gr.t[0][1], gr.t[0][2])))
+}
+
+/// The gun the player holds in a vehicle, at its record (`o` start, `db` direction, among the
+/// ped's bones): which of the left hand's bones it hangs from, by the game's table, else the one
+/// whose x axis it lies along; and how it sits there, for the log.
+unsafe fn car_gun_seen(entity: usize, rows: &[Vec3; 3], place: Vec3, o: Vec3, db: Vec3) {
+    let Some(rig) = RIG.read().filter(|r| r.skel != 0 && r.arms[0].ok != 0) else {
+        return;
+    };
+    let skel = rig.skel;
+    let n = rd::<u32>(skel + nm::SKEL_ACTIVE_BONES) as usize;
+    let buf: usize = rd(skel + nm::SKEL_BUFFER);
+    let arm = &rig.arms[0];
+    let hand = usize::from(arm.hand);
+    if n == 0 || n as u32 != rig.bones || !plausible(buf) || hand >= n {
+        return;
+    }
+    let object = |i: usize| buf + (n + 1 + i) * nm::TRANSFORM_V_SIZE;
+    let below = &arm.below_hand[..usize::from(arm.n_hand).min(MAX_DESC)];
+    let own = |b: &usize| *b < n && *b != hand;
+    let told = car_bone_of(entity)
+        .filter(|b| below.contains(b))
+        .map(usize::from)
+        .filter(own);
+    // (Another weapon may hang from another bone of the hand: learnt anew then.)
+    let known = GRIP
+        .read()
+        .filter(|g| g.skel == skel && g.ok[0] != 0)
+        .map(|g| usize::from(g.bone[0]))
+        .filter(|b| told.is_none_or(|t| t == *b));
+    let bone = match known {
+        Some(b) => b,
+        None => {
+            let found = told.or_else(|| {
+                below.iter().map(|b| usize::from(*b)).filter(own).find(|b| {
+                    let x = rd_x(object(*b));
+                    let (a, d) = (rotate(conj(x.q), o - x.t), rotate(conj(x.q), db));
+                    *b < ATT_MAX
+                        && d.x > 0.9995
+                        && a.length() < 0.4
+                        && GUN_HITS[*b].fetch_add(1, Ordering::Relaxed) + 1 >= GUN_HITS_TO_LEARN
+                })
+            });
+            // One try for each bone: a bone that can't be learnt stays so.
+            let Some(b) = found.filter(|b| CAR_CANT.load(Ordering::Relaxed) != skel ^ *b) else {
+                return;
+            };
+            if !grip_learn(skel, n, 0, hand, b) {
+                CAR_CANT.store(skel ^ b, Ordering::Relaxed);
+                return;
+            }
+            b
+        }
+    };
+    if bone >= n {
+        return;
+    }
+    let Some((er, ep)) = ped_axes(entity) else {
+        return;
+    };
+    let x = rd_x(object(bone));
+    let on = |v: Vec3| {
+        let v = Vec3::new(v.dot(rows[0]), v.dot(rows[1]), v.dot(rows[2]));
+        rotate(conj(x.q), v)
+    };
+    let p = rotate(conj(x.q), to_body(rows, place, ep) - x.t);
+    let (ex, ez) = (on(er[0]), on(er[2]));
+    let v = [p.x, p.y, p.z, ex.x, ex.y, ex.z, ez.x, ez.y, ez.z];
+    for (slot, v) in CAR_SITS.iter().zip(v) {
+        slot.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// For the log: the gun in the left hand.
+fn car_note() -> String {
+    let b = CAR_BONE.load(Ordering::Relaxed);
+    if b == u32::MAX {
+        return String::from(" | the gun's bone of the left hand (vehicles): not learnt yet");
+    }
+    let v = |i: usize| f32::from_bits(CAR_SITS[i].load(Ordering::Relaxed));
+    format!(
+        " | the gun's bone of the left hand (vehicles): bone {b} (id {:#010x}); kept in the hand {} times, the game had turned it away by at most {:.0} degrees; the drawn gun sits on it at [{:.3}, {:.3}, {:.3}] x [{:.2}, {:.2}, {:.2}] z [{:.2}, {:.2}, {:.2}]",
+        CAR_ID.load(Ordering::Relaxed),
+        GRIP_SET[0].load(Ordering::Relaxed),
+        f32::from_bits(CAR_OFF_DEG.load(Ordering::Relaxed)),
+        v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8)
+    )
 }
 
 /// For the log: the weapons' bones put back in the hands.
@@ -3662,6 +3909,7 @@ fn record_note() -> String {
     }
     s.push_str(&att_note());
     s.push_str(&grip_note());
+    s.push_str(&car_note());
     s.push_str(&gh_note());
     s.push_str(&ge_note());
     s.push_str(&gk_note());
@@ -4664,8 +4912,13 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         }
         let hand_game = rd_x(object(arm.hand));
         if k == 1 {
-            gh_seen(n, arm.hand, grip.as_ref(), &object, uo.t, now);
+            let gun = grip.as_ref().filter(|_| gun_hand() == 1);
+            gh_seen(n, arm.hand, gun, &object, uo.t, now);
         }
+        // (0.9.193) In a vehicle: the left hand's gun as the game has it, before it is moved.
+        let car_gun = car_grip(k, grip.as_ref(), n)
+            .filter(|_| crate::reload::armed(now))
+            .map(|b| (b, car_game(hand_game, rd_x(object(b)))));
         let (s, e, w) = (uo.t, rd_x(object(arm.fore)).t, hand_game.t);
         let tw = crate::twohand::twist(k, now);
         let given = wheel.map(|x| x.t).or_else(|| {
@@ -4987,10 +5240,16 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             .filter(|_| wheel.is_none())
             // 0.9.164: the phone stays in the hand as the game has it (phone.rs).
             .filter(|_| k != 1 || !crate::phone::out(now))
+            // 0.9.193: the left hand's only in a vehicle, where it holds the gun.
+            .filter(|_| k == 1 || car_gun.is_some())
         {
             let (b, pb) = (gr.bone[k], gr.parent[k]);
             let hx = rd_x(object(arm.hand));
-            let (rel_q, rel_t) = gh_hold(k, gr, now, true);
+            let (rel_q, rel_t) = if k == 1 {
+                gh_hold(1, gr, now, true)
+            } else {
+                car_hold(gr, &rig.arms[1], arm)
+            };
             let (want_q, want_t) = (qmul(hx.q, rel_q), hx.t + rotate(hx.q, rel_t));
             let cur = rd_x(object(b));
             if k == 1 {
@@ -5013,8 +5272,11 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
                     wr_q(local(b), lq);
                     wr_t(local(b), rotate(conj(p.q), t - p.t));
                 }
-                if k == 1 {
+                if k == gun_hand() {
                     gh_kept(q, t, now);
+                }
+                if k == 0 {
+                    car_wrote(hx, Xform { q, t });
                 }
                 GRIP_SET[k].fetch_add(1, Ordering::Relaxed);
             }
@@ -5061,10 +5323,16 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         if k == GUN_HAND.load(Ordering::Relaxed) {
             // For the shots' detour: the hand that holds the gun, the game's and this one.
             let flat = |x: Xform| [x.q[0], x.q[1], x.q[2], x.q[3], x.t.x, x.t.y, x.t.z];
+            // In a vehicle the game turns the gun inside its hand to aim: what the gun does there
+            // is told from the gun's own bone (0.9.193).
+            let (game, mine) = match car_gun {
+                Some((b, game)) => (game, rd_x(object(b))),
+                None => (hand_game, rd_x(object(arm.hand))),
+            };
             HANDS.write(Hands {
                 time_us: now,
-                game: flat(hand_game),
-                mine: flat(rd_x(object(arm.hand))),
+                game: flat(game),
+                mine: flat(mine),
             });
         }
         wrote = true;
@@ -5113,7 +5381,7 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         });
     let gun = GH_KEPT
         .read()
-        .filter(|k| k.time_us == now)
+        .filter(|k| k.time_us == now && !shoots)
         .map(|k| (k.q, Vec3::new(k.t[0], k.t[1], k.t[2])));
     crate::magazine::posed(now, left, gun);
     // Both hands as placed now, for what they pick up (grab.rs).
@@ -6661,6 +6929,7 @@ pub unsafe fn prepare(ped: usize) -> Option<String> {
     if GRIP.read().map_or(0, |g| g.skel) != skel {
         GRIP.write(Grip { skel, ..Grip::NONE });
         GUN_BONE.store(u32::MAX, Ordering::Relaxed);
+        CAR_BONE.store(u32::MAX, Ordering::Relaxed);
         for c in GUN_HITS.iter() {
             c.store(0, Ordering::Relaxed);
         }
@@ -8485,6 +8754,31 @@ if sl.saved_n != 0 { " (learnt, in the store)" } else if sl.n >= GH_LEARNT { " (
 }
 
 #[cfg(test)]
+mod car_hold_tests {
+    use super::*;
+
+    #[test]
+    fn the_other_hand_holds_the_gun_the_same_way() {
+        // Hands along x with the thumb up (z); their palms look to each other.
+        let hand = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let (q, t) = gh_game();
+        let (ql, tl) = mirror_hold(q, t, &hand, &hand).unwrap();
+        for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
+            let (r, l) = (rotate(q, axis), rotate(ql, axis));
+            assert!(
+                (l - Vec3::new(r.x, -r.y, r.z)).length() < 1.0e-3,
+                "{r:?} {l:?}"
+            );
+        }
+        assert!((tl - Vec3::new(t.x, -t.y, t.z)).length() < 1.0e-5);
+        // There and back again.
+        let (qb, tb) = mirror_hold(ql, tl, &hand, &hand).unwrap();
+        assert!(turn_deg(q, qb) < 0.1 && (tb - t).length() < 1.0e-5);
+        assert!(mirror_hold(q, t, &[0.0; 6], &hand).is_none());
+    }
+}
+
+#[cfg(test)]
 mod gh_tests {
     use super::*;
 
@@ -9952,6 +10246,16 @@ static GK_OTHER_AT: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
 /// the gun's and five shots of eight went into the ground). With no kept bone or no entity to
 /// look at: `on_line`, as the two-handed hold always asked.
 unsafe fn gk_held(now: u64, weapon: usize, rows: &[Vec3; 3], place: Vec3, on_line: bool) -> bool {
+    if gun_hand() == 0 {
+        // In a vehicle the game's own table says which hand the gun hangs from (0.9.193).
+        let left = RIG.read().filter(|r| r.arms[0].ok != 0).map(|r| r.arms[0]);
+        return match (car_bone_of(rd::<usize>(weapon + REC_ENTITY)), left) {
+            (Some(b), Some(a)) => {
+                b == a.hand || a.below_hand[..usize::from(a.n_hand).min(MAX_DESC)].contains(&b)
+            }
+            _ => on_line,
+        };
+    }
     let kept = GH_KEPT
         .read()
         .filter(|k| k.time_us != 0 && now.saturating_sub(k.time_us) < 100_000);
@@ -9998,7 +10302,7 @@ unsafe fn gk_held(now: u64, weapon: usize, rows: &[Vec3; 3], place: Vec3, on_lin
 pub fn held_weapon(now: u64) -> Option<usize> {
     let w = GK_HELD_W.load(Ordering::Relaxed);
     let fresh = now.saturating_sub(GK_HELD_US.load(Ordering::Relaxed)) < 250_000;
-    (w != 0 && fresh && crate::reload::armed(now)).then_some(w)
+    (gun_hand() == 1 && w != 0 && fresh && crate::reload::armed(now)).then_some(w)
 }
 
 /// Whether `ped` is the player's.

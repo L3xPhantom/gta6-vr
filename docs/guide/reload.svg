@@ -5,8 +5,8 @@
 <circle cx="58" cy="58" r="20" fill="#ff7a59" stroke="none" stroke-width="2" />
 <text x="58" y="66" font-size="23" fill="#0f1418" text-anchor="middle" font-weight="700">1</text>
 <text x="209.0" y="318" font-size="25" fill="#f2f5f7" text-anchor="middle" font-weight="700">Reach for your belt</text>
-<text x="209.0" y="354" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">Left hand well below</text>
-<text x="209.0" y="382" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">the gun.</text>
+<text x="209.0" y="354" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">Left hand well down:</text>
+<text x="209.0" y="382" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">close the grip.</text>
 <g transform="translate(209.0 0) rotate(0) scale(1)">
 <polyline points="-80,144 -60,214 -34,248" fill="none" stroke="#8b9aa8" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
 <polyline points="-80,154 -84,240" fill="none" stroke="#c9d3dc" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />
@@ -27,7 +27,7 @@
 <circle cx="449" cy="58" r="20" fill="#ff7a59" stroke="none" stroke-width="2" />
 <text x="449" y="66" font-size="23" fill="#0f1418" text-anchor="middle" font-weight="700">2</text>
 <text x="600.0" y="318" font-size="25" fill="#f2f5f7" text-anchor="middle" font-weight="700">Bring the magazine up</text>
-<text x="600.0" y="354" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">You see it in your hand.</text>
+<text x="600.0" y="354" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">Keep the grip closed.</text>
 <g transform="translate(600.0 0) rotate(0) scale(1)">
 <polyline points="-80,144 -30,230 28,226" fill="none" stroke="#8b9aa8" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
 <polyline points="-80,154 -84,240" fill="none" stroke="#c9d3dc" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />

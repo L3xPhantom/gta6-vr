@@ -279,6 +279,8 @@ static CONTROLS: &[Item] = &[
         "The weapon wheel opens over the VR view. Off: the game goes to a flat screen while it is open."),
     flag("Pick things up", "hand_grab", M, true,
         "An empty hand by something small and loose feels a buzz: close the grip to take it, swing and let go to throw it."),
+    flag("Throw by hand", "hand_throw", M, true,
+        "Grenades and bottles fly the way your arm throws them: hold the trigger, swing and let go. With the hand still, the game throws."),
 ];
 
 static GAME: &[Item] = &[
@@ -341,10 +343,17 @@ static WEAPONS: &[Item] = &[
     flag("Aim dot", "aim_dot", M, false, "A dot where the bullet from the gun in your hand will hit (also Ctrl+Num0)."),
     num("Weapon kick", "gun_kick", M, (0.0, 2.0, 0.25, 2), "", 1.0,
         "How hard the gun jumps in your hands when you fire (0 = none). Held with both hands it jumps less."),
+    Item {
+        label: "Straight bullets",
+        key: "no_spread",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("Off", 0.0, "0"), ("Not shotguns", 1.0, "1"), ("All guns", 2.0, "2")]),
+        def: 2.0,
+        desc: "Your bullets go exactly where the gun points. Not shotguns: their pellets still spread. Off: the game's own spread.",
+    },
     page("Reloading", 7, "Magazines, slides, pumps and loose rounds, all with your hands."),
     flag("Fingers on each gun", "gun_fingers", M, true, "Your left hand holds every gun with its own grip."),
-    flag("Throw by hand", "hand_throw", M, true,
-        "Grenades and bottles fly the way your arm throws them: hold the trigger, swing and let go. With the hand still, the game throws."),
     flag("Long gun on back", "gun_on_back", M, true,
         "With a pistol or the phone out, the long gun goes on your back instead of in your left hand."),
 ];
@@ -356,7 +365,7 @@ static RELOADING: &[Item] = &[
         "With no rounds left, the empty magazine falls out of the gun and leaves it ready for the new one."),
     flag("Reload sounds", "reload_sounds", M, true, "The game's magazine sounds when you reload by hand."),
     flag("Reload only by hand", "reload_only_hand", M, true,
-        "The game no longer reloads for you: take a magazine from your belt with your left hand and put it in the gun."),
+        "The game no longer reloads for you: close your left grip at your belt to take a magazine, and put it in the gun."),
     flag("Pull the slide", "rack_slide", M, true,
         "A pistol loaded from empty: draw the slide back with your left hand before you can fire."),
     flag("Pull the bolt", "pull_bolt", M, true,

@@ -55,6 +55,17 @@ const SHORTEST_M: f32 = 0.15;
 /// Guns with an upright handle for the left hand: how far behind the muzzle and below its line
 /// the middle of it is (m; from pictures of the game, 26-12-2026).
 const HANDLES: [(u32, f32, f32); 2] = [(0x7115_d13a, -0.005, 0.04), (0x3b20_9582, 0.04, 0.05)];
+/// The palm holds a long gun at least this far ahead of where a magazine is brought to it.
+const PAST_MAG_M: f32 = 0.06;
+/// ...and this near the middle of a pump, to work it.
+const ON_PUMP_M: f32 = 0.05;
+/// At least this much of a gun can be held.
+const HOLD_SPAN_M: f32 = 0.08;
+/// Just taken, the place held goes along with the hand until the hand moves along the gun slower
+/// than this (m/s) for this long, or this long at most (us).
+const SETTLED_M_S: f32 = 0.12;
+const SETTLED_US: u64 = 150_000;
+const SETTLE_US: u64 = 1_500_000;
 /// The palm is this far to its left.
 const HANDLE_SIDE_M: f32 = 0.03;
 /// The left palm sits this far below the barrel's line (towards the grip's side).
@@ -68,6 +79,9 @@ pub const LET_GO_M: f32 = 0.20;
 /// A long gun held: let go once the left hand is this far along the barrel from where it took
 /// it, or further than this off the way the gun pointed in the right hand alone (cosine: 55 deg).
 const HELD_ALONG_M: f32 = 0.15;
+/// How far along the gun a hand at rest has to go for the hold to go after it, and how fast it does.
+const GONE_ON_M: f32 = 0.05;
+const FOLLOW_S: f32 = 0.05;
 const HELD_COS: f32 = 0.574;
 /// With the gun not seen for less than this while it is held, the last one seen goes on.
 const GUN_KEEP_US: u64 = 400_000;
@@ -148,6 +162,11 @@ pub struct State {
     pub long: bool,
     pub at: f32,
     pub time_us: u64,
+    /// Just taken (when; 0: the hand has settled), how fast the hand goes along (m/s) and since
+    /// when it has been slow.
+    pub taken_us: u64,
+    pub speed: f32,
+    pub slow_us: u64,
     /// The virtual stock (stock.rs): its setting, the ped's axes in the world, and the filter.
     pub level: u32,
     pub axes: Option<[Vec3; 3]>,
@@ -161,10 +180,49 @@ impl State {
         long: false,
         at: 0.0,
         time_us: 0,
+        taken_us: 0,
+        speed: 0.0,
+        slow_us: 0,
         level: 0,
         axes: None,
         stock: Stock::NEW,
     };
+
+    /// The hand has just taken a long gun at `at`.
+    fn take(&mut self, at: f32, long: bool, now_us: u64) {
+        (self.at, self.long) = (at, long);
+        (self.taken_us, self.speed, self.slow_us) = (now_us.max(1), 0.0, now_us);
+    }
+
+    /// (0.9.189) A hand on its way along the gun, as after it brought a magazine, takes hold where
+    /// it stops and not where it first came near: held there, it hung behind the controller until
+    /// this let go. `at`: how far along the hand is now.
+    fn settle(&mut self, at: f32, now_us: u64, dt_us: u64) {
+        if dt_us == 0 {
+            return;
+        }
+        if self.taken_us == 0 {
+            // Settled, and the hand has gone on along the gun since (it rested by the magazine it
+            // had just put in): the hold goes after it.
+            if (at - self.at).abs() < GONE_ON_M {
+                return;
+            }
+            (self.taken_us, self.slow_us) = (now_us.max(1), now_us);
+        }
+        // It goes after the hand in FOLLOW_S, so it never jumps; how far behind it is tells the
+        // hand's speed.
+        let dt = dt_us as f32 / 1.0e6;
+        self.speed = (at - self.at) / (dt + FOLLOW_S);
+        self.at += self.speed * dt;
+        if self.speed.abs() > SETTLED_M_S {
+            self.slow_us = now_us;
+        }
+        if now_us.saturating_sub(self.slow_us) > SETTLED_US
+            || now_us.saturating_sub(self.taken_us) > SETTLE_US
+        {
+            self.taken_us = 0;
+        }
+    }
 }
 
 /// What one call did, for the counts.
@@ -300,6 +358,10 @@ struct Laid {
     long: bool,
     /// It does by an upright handle: how far along from the muzzle (below 0).
     handle: Option<f32>,
+    /// Where along it the left palm may hold it (from the muzzle, below 0), and whether that is
+    /// its pump.
+    span: (f32, f32),
+    pump: bool,
     /// From the line of the gun's bone to where the left palm holds it.
     low: Vec3,
     /// Where the left palm brings the magazine, when the gun's model says so (0.9.183).
@@ -339,6 +401,15 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
         action::load(hash).map(on_it),
         action::mouth(hash).map(on_it),
     );
+    let pump = action::part(hash)
+        .filter(|v| v.0 == Kind::Pump)
+        .map(|v| v.1.x - gun.len);
+    let span = hold_span(
+        reach,
+        pump,
+        action::load(hash).map(|v| v.x - gun.len),
+        action::hold_x(hash).map(|x| x - gun.len),
+    );
     (muzzle.is_finite() && reach.is_finite()).then_some((
         Laid {
             muzzle,
@@ -349,6 +420,8 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
             reach,
             long,
             handle: handle.map(|h| -h.1),
+            span,
+            pump: pump.is_some(),
             low,
             load,
             mouth,
@@ -357,10 +430,24 @@ fn lay(right: &Hand, gun: &Gun, p: Palm) -> Option<(Laid, [Vec3; 3])> {
     ))
 }
 
+/// Where along a long gun, from its muzzle (below 0), the left palm may hold it: ahead of the right
+/// hand; on its `pump`; ahead of where it brings a magazine (`load`), the gun's own place for that
+/// hand (`hold`) always among it. (0.9.189: the hand that had just put a magazine in took hold
+/// right there, by the trigger guard, and stayed.)
+fn hold_span(reach: f32, pump: Option<f32>, load: Option<f32>, hold: Option<f32>) -> (f32, f32) {
+    let (lo, hi) = (-reach + HOLD_FROM_M, -HOLD_TO_M);
+    if let Some(at) = pump.filter(|v| *v > lo && *v < hi) {
+        return ((at - ON_PUMP_M).max(lo), (at + ON_PUMP_M).min(hi));
+    }
+    let past = load.map_or(lo, |v| v + PAST_MAG_M);
+    let most = hold.map_or(hi, |v| v - 0.02).min(hi - HOLD_SPAN_M);
+    (past.min(most).max(lo), hi)
+}
+
 /// How far along a long gun from its muzzle (below 0) the left palm holds it, nearest to `at`.
 fn along(l: &Laid, at: f32) -> f32 {
     l.handle
-        .unwrap_or_else(|| crate::within(at, -l.reach + HOLD_FROM_M, -HOLD_TO_M))
+        .unwrap_or_else(|| crate::within(at, l.span.0, l.span.1))
 }
 
 /// Where the left palm would hold the gun, from where its controller is: on a long gun the
@@ -439,15 +526,17 @@ pub fn arrange(
         };
         if want && !st.held {
             let (_, at, long) = hold_place(laid, *left_palm);
-            st.at = at;
-            st.long = long;
+            st.take(at, long, now_us);
             done.took = true;
         } else if want && st.long != (laid.long) {
             // The gun's length was read anew (dosmanos4: taken while the rifle still read short,
             // the left hand stayed cupping the right one): hold it as what it is now.
             let (_, at, long) = hold_place(laid, *left_palm);
-            st.at = at;
-            st.long = long;
+            st.take(at, long, now_us);
+        } else if want && turning && !laid.pump && laid.handle.is_none() {
+            // (The gun turns to the hand: how far from the right palm it is says how far along.)
+            let far = (*left_palm - laid.palm).length() - laid.reach;
+            st.settle(along(laid, far), now_us, dt);
         }
     }
     if st.held && !want {
@@ -618,6 +707,8 @@ struct Kept {
     grab: (f32, Vec3),
     /// Where the left hand goes next, whether that is the gun, and whether it is there.
     goal: Option<(Vec3, bool, bool)>,
+    /// The left grip would take a magazine here; and nothing else (at the waist).
+    belt: (bool, bool),
     /// Where the slide or the pump waits for it, whether it is there, and when (us).
     act_goal: Option<(Vec3, bool, u64)>,
     state: State,
@@ -645,6 +736,7 @@ struct Kept {
     /// The gun as the call before had it; lines told so far.
     prev_gun: Option<Gun>,
     told: u32,
+    told_at: u32,
 }
 
 static KEPT: Cell<Kept> = Cell::new(Kept {
@@ -661,6 +753,7 @@ static KEPT: Cell<Kept> = Cell::new(Kept {
             z: 0.0,
         },
     ),
+    belt: (false, false),
     goal: None,
     act_goal: None,
     state: State::NEW,
@@ -686,6 +779,7 @@ static KEPT: Cell<Kept> = Cell::new(Kept {
     go_shot: 0,
     prev_gun: None,
     told: 0,
+    told_at: 0,
 });
 static MODE: AtomicU32 = AtomicU32::new(ON);
 static PALM: [AtomicU32; 2] = [AtomicU32::new(0x3da3_d70a), AtomicU32::new(0x3ca3_d70a)];
@@ -731,8 +825,17 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
         // SAFETY: the player's pose call: the local player's ped is there.
         .then(|| unsafe { viper_rt::engine::basis(ped) })
         .filter(|a| a.iter().all(|v| v.is_finite()));
+    // (The test's hands have no grip: closed from the belt to the gun.)
+    let grip = if mode == TEST {
+        Some(f32::from(
+            (5_100_000..6_400_000).contains(&(now_us % 8_000_000)) as u8,
+        ))
+    } else {
+        crate::fingers::left_grip(now_us)
+    };
     let line = KEPT.with(|k| {
         let mut line: Option<String> = None;
+        k.mag.grip(now_us, grip);
         let gun = match gun {
             Some(g) => {
                 k.last_gun = Some(g);
@@ -751,7 +854,18 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
         let slides = wants.is_some_and(|(kind, _)| kind != Kind::Pump);
         k.state.level = crate::stock::level();
         k.state.axes = axes;
+        let going = k.state.taken_us != 0;
         let (mut twist, done) = arrange(&mut k.state, now_us, hands, gun, p, if slides || k.mag.carried { OFF } else { mode });
+        if going && k.state.taken_us == 0 && k.state.held && k.state.long && k.told_at < 40 {
+            k.told_at += 1;
+            if let (Some(left), Some((l, _))) = (hands[0], hands[1].zip(gun).and_then(|(r, g)| lay(&r, &g, p))) {
+                let apart = left.turn.and_then(frame).map_or(f32::NAN, |f| (palm_of(left.wrist, &f, false, p) - l.palm).length());
+                line = Some(format!(
+                    "vr two hands: holds {:.2} m from the muzzle (from {:.2} to {:.2}); the palms {:.2} m apart, the gun reaches {:.2} m",
+                    k.state.at, l.span.0, l.span.1, apart, l.reach
+                ));
+            }
+        }
         // The shots kick the gun in the hands (kick.rs).
         let how = kick::how();
         if let (true, Some(right), Some(g)) = (how > 0.0, hands[1], gun) {
@@ -798,16 +912,38 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                 k.ready_us = now_us;
                 let palm = palm_of(left.wrist, &f, false, p);
                 let holds = k.state.held;
-                k.mag.carry(holds, (palm - mag_place(&l)).length(), (palm - l.palm).dot(l.below), crate::magazine::none_in());
-                if mag_step(&mut k.mag, now_us, palm, &l) {
-                    RELOADS.fetch_add(1, Ordering::Relaxed);
-                }
                 let off = palm - l.palm;
                 let along = crate::within(off.dot(l.dir), 0.0, l.reach);
-                k.left_busy = holds || k.mag.carried || (off - l.dir * along).length() < AT_GUN_M;
-                let fetched = k.mag.fetched_us != 0;
+                let from_gun = (off - l.dir * along).length();
+                let (waist, elsewhere) = crate::holster::left_at();
+                let wants = crate::reload::is_on() && action::on_foot() && crate::magazine::room();
+                let low = off.dot(l.below) > FETCH_M;
+                let belt = wants
+                    && !holds
+                    && from_gun > CLEAR_M
+                    && !elsewhere
+                    && !crate::food::busy(now_us)
+                    && (waist || low && !crate::grab::near(0) && !crate::grab::holds(0));
+                k.belt = (belt, belt && waist);
+                // Told: a closed grip that had its time and took none, with room in the gun.
+                let pressed = k.mag.pressed_us;
+                if wants && !holds && !k.mag.carried && pressed != 0 && line.is_none() && k.told < 60
+                    && now_us.saturating_sub(pressed) > EARLY_US
+                    && k.time_us.saturating_sub(pressed) <= EARLY_US
+                {
+                    k.told += 1;
+                    line = Some(format!(
+                        "vr magazine: the left grip closed and took none: the wrist {:.2} m below the eyes (waist {waist}, a holster {elsewhere}), {from_gun:.2} m from the gun, {:.2} m below it, food {}",
+                        crate::holster::left_down(), off.dot(l.below), crate::food::busy(now_us)
+                    ));
+                }
+                if k.mag.step(now_us, hash, wants, belt, (palm - mag_place(&l)).length()) {
+                    RELOADS.fetch_add(1, Ordering::Relaxed);
+                }
+                let fetched = k.mag.carried;
+                k.left_busy = holds || fetched || from_gun < AT_GUN_M;
                 let at = if fetched { mag_place(&l) } else { fetch_place(&l) };
-                let there = (palm - at).length() < INSERT_SEEN_M + 0.06;
+                let there = if fetched { (palm - at).length() < INSERT_M + 0.06 } else { belt };
                 // (On the gun, not where the palm under it goes.)
                 k.goal = Some((if fetched { l.mouth.unwrap_or(at - l.below * 0.035) } else { at }, fetched, there));
                 // The slide or the pump (action.rs).
@@ -984,53 +1120,84 @@ pub fn reset_counts() {
 const MAG_AHEAD_M: f32 = 0.10;
 const MAG_BELOW_M: f32 = 0.12;
 const MAG_GRIP_BELOW_M: f32 = 0.10;
-/// The left palm this far below the right one (along the gun's down) has fetched a magazine...
+/// (0.9.194) A magazine is taken by closing the left grip at the waist, or with the palm this far
+/// below the right one (along the gun's down), and is held while the grip is closed...
 const FETCH_M: f32 = 0.30;
-/// ...which goes in when the palm comes this near where it goes, within this long.
-const INSERT_M: f32 = 0.08;
-/// ...a little more with the magazine seen in the hand: before the hand takes hold of the gun.
-const INSERT_SEEN_M: f32 = 0.11;
+/// ...it goes in when the palm comes this near where it goes.
+const INSERT_M: f32 = 0.11;
 /// The left palm this near the gun is at it.
 const AT_GUN_M: f32 = 0.18;
-const FETCH_KEEP_US: u64 = 4_000_000;
-/// Once seen in the hand it is held this long.
-const CARRY_KEEP_US: u64 = 15_000_000;
-/// Back at the belt by this much more it is put away.
-const BACK_M: f32 = 0.05;
-/// The magazine is seen in the hand from this near to where it goes (m).
-const SEEN_M: f32 = 0.26;
+/// Nor is it at the belt this near the gun (a hand that closes to hold it).
+const CLEAR_M: f32 = 0.25;
+const GRIP_CLOSED: f32 = 0.6;
+const GRIP_OPEN: f32 = 0.35;
+/// A grip closed this long before the hand is at the belt still takes one.
+const EARLY_US: u64 = 300_000;
 
 #[derive(Clone, Copy)]
 struct Mag {
-    fetched_us: u64,
+    /// The left grip, and when it closed (us; 0: open, or that press already did its work).
+    closed: bool,
+    pressed_us: u64,
     fetches: u32,
     inserts: u32,
     nearest: f32,
-    /// In the left hand on its way up to the gun, to be seen there (magazine.rs).
+    /// In the left hand, for this gun.
     carried: bool,
+    gun: u32,
 }
 
 impl Mag {
     const NEW: Mag = Mag {
-        fetched_us: 0,
+        // (A grip already closed when first seen takes nothing.)
+        closed: true,
+        pressed_us: 0,
         fetches: 0,
         inserts: 0,
         nearest: f32::NAN,
         carried: false,
+        gun: 0,
     };
 
-    /// Whether the magazine fetched is seen in the hand: from near the gun on (an arm that just
-    /// hangs has "fetched" one all the time), or as it leaves the belt if the gun has none; not in
-    /// a hand that holds the gun. Once in the hand it stays there until it is put in or taken back
-    /// to the belt (0.9.187: a hand a little further off lost it). `far`: the palm from where it
-    /// goes in (m); `low`: how far below the gun's palm it is.
-    fn carry(&mut self, holds: bool, far: f32, low: f32, none_in: bool) {
-        self.carried = self.fetched_us != 0
-            && if self.carried {
-                low < FETCH_M + BACK_M
-            } else {
-                !holds && low < FETCH_M && (none_in || far < SEEN_M)
-            };
+    /// The left grip on every call, gun or no gun. Open (or not told): the magazine is let go of.
+    fn grip(&mut self, now_us: u64, grip: Option<f32>) {
+        let Some(g) = grip else {
+            // Unknown: when it comes back closed that is no press.
+            (self.closed, self.pressed_us, self.carried) = (true, 0, false);
+            return;
+        };
+        let closed = g >= if self.closed { GRIP_OPEN } else { GRIP_CLOSED };
+        if !closed {
+            (self.pressed_us, self.carried) = (0, false);
+        } else if !self.closed {
+            self.pressed_us = now_us.max(1);
+        }
+        self.closed = closed;
+    }
+
+    /// One look at the hand: `true` when it has just put a magazine in. `wants`: the gun has room;
+    /// `belt`: the hand is where one is taken; `far`: the palm from where it goes in (m).
+    fn step(&mut self, now_us: u64, gun: u32, wants: bool, belt: bool, far: f32) -> bool {
+        if self.gun != gun {
+            self.carried = false;
+        }
+        if !self.carried {
+            let new = self.pressed_us != 0 && now_us.saturating_sub(self.pressed_us) <= EARLY_US;
+            if wants && belt && new {
+                (self.carried, self.gun, self.pressed_us) = (true, gun, 0);
+                self.fetches += 1;
+            }
+            return false;
+        }
+        if !(self.nearest <= far) {
+            self.nearest = far;
+        }
+        if far < INSERT_M {
+            self.carried = false;
+            self.inserts += 1;
+            return true;
+        }
+        false
     }
 }
 
@@ -1057,40 +1224,6 @@ fn mag_place(l: &Laid) -> Vec3 {
                 l.below * MAG_GRIP_BELOW_M
             }
     }
-}
-
-/// One look at the left palm: `true` when it has just put a magazine in.
-fn mag_step(m: &mut Mag, now_us: u64, left_palm: Vec3, l: &Laid) -> bool {
-    if (left_palm - l.palm).dot(l.below) > FETCH_M {
-        if m.fetched_us == 0 {
-            m.fetches += 1;
-        }
-        m.fetched_us = now_us.max(1);
-        return false;
-    }
-    if m.fetched_us == 0 {
-        return false;
-    }
-    if now_us.saturating_sub(m.fetched_us)
-        > if m.carried {
-            CARRY_KEEP_US
-        } else {
-            FETCH_KEEP_US
-        }
-    {
-        (m.fetched_us, m.carried) = (0, false);
-        return false;
-    }
-    let d = (left_palm - mag_place(l)).length();
-    if !(m.nearest <= d) {
-        m.nearest = d;
-    }
-    if d < if m.carried { INSERT_SEEN_M } else { INSERT_M } {
-        m.fetched_us = 0;
-        m.inserts += 1;
-        return true;
-    }
-    false
 }
 
 /// The magazine in the left hand, for the eyes (magazine.rs): whether it is on its way to the gun
@@ -1135,9 +1268,15 @@ pub fn flags(now_us: u64) -> u32 {
     const GAME_AT_BELT: u32 = 1 << 28;
     KEPT.with(|k| match now_us.saturating_sub(k.ready_us) < 200_000 {
         true if k.left_busy => GAME_LEFT_BUSY,
-        true if k.mag.fetched_us != 0 => GAME_AT_BELT,
+        true if k.belt.0 => GAME_AT_BELT,
         _ => 0,
     })
+}
+
+/// The left hand is at the waist, where its grip is the magazine's and no holster's or thing's; or
+/// it has one.
+pub fn belt_claims(now_us: u64) -> bool {
+    KEPT.with(|k| now_us.saturating_sub(k.ready_us) < 200_000 && (k.belt.1 || k.mag.carried))
 }
 
 /// Whether a magazine can be put in by hand now: both hands are the player's, one with a gun.
@@ -1227,49 +1366,134 @@ mod tests {
     }
 
     #[test]
-    fn a_magazine_stays_in_the_hand() {
-        let mut m = Mag {
-            fetched_us: 1,
-            ..Mag::NEW
+    fn only_a_grip_closed_at_the_belt_takes_a_magazine() {
+        const GUN: u32 = 7;
+        let mut m = Mag::NEW;
+        let mut t = 1_000_000;
+        // The grip, then whether the hand is at the belt and how far it is from the gun's magazine.
+        let mut at = |m: &mut Mag, grip: f32, belt: bool, far: f32| {
+            t += 30_000;
+            m.grip(t, Some(grip));
+            m.step(t, GUN, true, belt, far)
         };
-        // Out of the belt but far from the gun: only for a gun with none in.
-        m.carry(false, 0.5, 0.2, false);
-        assert!(!m.carried);
-        m.carry(false, 0.5, 0.2, true);
+        // An arm that hangs and comes up to hold the gun after a shot: nothing, open or closing there.
+        assert!(!at(&mut m, 0.0, true, 0.6) && !at(&mut m, 0.0, false, 0.2));
+        assert!(!at(&mut m, 0.0, false, 0.05) && !at(&mut m, 1.0, false, 0.05));
+        assert_eq!((m.carried, m.fetches), (false, 0));
+        // A fist closed long before it is at the belt: nothing.
+        for _ in 0..10 {
+            assert!(!at(&mut m, 1.0, false, 0.4));
+        }
+        assert!(!at(&mut m, 1.0, true, 0.6) && !m.carried);
+        // Closed at the belt: taken, held as long as it takes, put in once.
+        at(&mut m, 0.0, true, 0.6);
+        assert!(!at(&mut m, 0.8, true, 0.6) && m.carried);
+        for _ in 0..1000 {
+            assert!(!at(&mut m, 0.5, false, 0.4) && m.carried);
+        }
+        assert!(at(&mut m, 0.8, false, 0.08) && !m.carried);
+        assert!(!at(&mut m, 0.8, false, 0.05) && !at(&mut m, 0.8, true, 0.6));
+        // Each round of a shotgun: open and close again.
+        at(&mut m, 0.0, true, 0.6);
+        at(&mut m, 0.8, true, 0.6);
+        assert!(m.carried && at(&mut m, 0.8, false, 0.08));
+        // Let go of on the way: gone, and the gun is not loaded.
+        at(&mut m, 0.0, true, 0.6);
+        at(&mut m, 0.8, true, 0.6);
         assert!(m.carried);
-        // Held far away, and at the edge of the belt; put away further down.
-        m.carry(false, 0.9, -0.3, false);
-        assert!(m.carried);
-        m.carry(false, 0.4, 0.32, false);
-        assert!(m.carried);
-        m.carry(false, 0.4, 0.36, false);
-        assert!(!m.carried);
-        // Not in a hand that already holds the gun.
-        m.carry(true, 0.1, 0.1, true);
-        assert!(!m.carried);
+        assert!(!at(&mut m, 0.1, false, 0.3) && !m.carried);
+        assert!(!at(&mut m, 0.8, false, 0.05));
+        assert_eq!((m.fetches, m.inserts), (3, 2));
     }
 
     #[test]
-    fn reload_by_hand() {
-        let r = right();
-        let (l, _) = lay(&r, &rifle(), P).unwrap();
-        let mut m = Mag::NEW;
-        // Near the magazine without fetching one: nothing (taking hold of the gun).
-        assert!(!mag_step(&mut m, 1_000, mag_place(&l), &l));
-        // Down to the belt, then up into the gun: a reload, once.
-        assert!(!mag_step(&mut m, 2_000, l.palm + l.down * 0.4, &l));
-        assert!(!mag_step(&mut m, 3_000, l.palm + l.down * 0.2, &l));
-        assert!(mag_step(&mut m, 4_000, mag_place(&l) + l.down * 0.03, &l));
-        assert!(!mag_step(&mut m, 5_000, mag_place(&l), &l));
-        // Too slow: forgotten.
-        assert!(!mag_step(&mut m, 6_000, l.palm + l.down * 0.4, &l));
-        assert!(!mag_step(
-            &mut m,
-            6_000 + FETCH_KEEP_US + 1,
-            mag_place(&l),
-            &l
-        ));
-        assert_eq!((m.fetches, m.inserts), (2, 1));
+    fn a_long_gun_is_held_ahead_of_its_magazine() {
+        // Nothing known: ahead of the right hand.
+        let near = |a: (f32, f32), b: (f32, f32)| {
+            assert!(
+                (a.0 - b.0).abs() < 1.0e-4 && (a.1 - b.1).abs() < 1.0e-4,
+                "{a:?}"
+            );
+        };
+        near(hold_span(0.59, None, None, None), (-0.47, -0.04));
+        near(
+            hold_span(0.59, None, Some(-0.44), Some(-0.25)),
+            (-0.38, -0.04),
+        );
+        // The gun's own place for the hand can always be held, and some of any gun.
+        near(
+            hold_span(0.59, None, Some(-0.30), Some(-0.32)),
+            (-0.34, -0.04),
+        );
+        near(hold_span(0.30, None, Some(-0.10), None), (-0.12, -0.04));
+        // A magazine behind the right hand (a bullpup) changes nothing.
+        near(hold_span(0.59, None, Some(-0.75), None), (-0.47, -0.04));
+        // By its pump.
+        near(
+            hold_span(0.68, Some(-0.30), Some(-0.55), None),
+            (-0.35, -0.25),
+        );
+    }
+
+    #[test]
+    fn the_hold_goes_along_until_the_hand_stops() {
+        let mut st = State::NEW;
+        st.held = true;
+        st.take(-0.38, true, 1);
+        let (mut now, mut at) = (1u64, -0.38f32);
+        for _ in 0..20 {
+            now += 20_000;
+            at += 0.008;
+            st.settle(at, now, 20_000);
+        }
+        assert!(st.taken_us != 0 && (st.at + 0.22).abs() < 0.03);
+        for _ in 0..20 {
+            now += 20_000;
+            st.settle(at, now, 20_000);
+        }
+        assert_eq!(st.taken_us, 0);
+        // Settled: it stays there.
+        let rest = st.at;
+        assert!((rest + 0.22).abs() < 0.01);
+        st.settle(at + 0.03, now + 20_000, 20_000);
+        assert_eq!(st.at, rest);
+        // Until the hand goes on along the gun: no jump, and it ends up at the hand.
+        for i in 0..40 {
+            now += 20_000;
+            let was = st.at;
+            st.settle(at + 0.10, now, 20_000);
+            assert!((st.at - was).abs() < 0.03, "{i}");
+        }
+        assert!(st.taken_us == 0 && (st.at + 0.12).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_magazine_is_for_its_gun_and_for_one_with_room() {
+        let taken = || {
+            let mut m = Mag::NEW;
+            m.grip(1_000, Some(0.0));
+            m.grip(2_000, Some(1.0));
+            m
+        };
+        // Full: nothing to take.
+        let mut m = taken();
+        assert!(!m.step(2_000, 7, false, true, 0.6) && !m.carried);
+        // A little before the belt: taken.
+        let mut m = taken();
+        m.step(2_000, 7, true, false, 0.4);
+        m.step(150_000, 7, true, true, 0.6);
+        assert!(m.carried);
+        // The gun's rounds not known for a moment: kept.
+        m.step(155_000, 7, false, false, 0.4);
+        assert!(m.carried);
+        // Another gun in the hand, or the controller lost: gone.
+        let kept = m;
+        assert!(!m.step(160_000, 8, true, false, 0.05) && !m.carried);
+        m = kept;
+        m.grip(160_000, None);
+        m.grip(170_000, Some(1.0));
+        m.step(170_000, 7, true, true, 0.6);
+        assert!(!m.carried);
     }
 
     #[test]
