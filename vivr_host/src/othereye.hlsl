@@ -1,5 +1,6 @@
 // The eye the game did not draw this frame for, made from this frame (othereye.rs).
 //
+// 0. keep:    what the made eye saw behind the hands, from before they covered it.
 // 1. guide:   the depth at the picture's own size, and where each point was in the made eye's own
 //             last picture (from the game's motion, with the eye's shift taken out).
 // 2. edges:   the soft edge of a near thing goes with the thing; what is next to it, whose
@@ -22,7 +23,9 @@ cbuffer C : register(b0) {
     float2 old_jitter;   // the last picture's
     float2 motion_scale; // the motion's units to depth pixels
     float shift;         // pixels to the side for a point at the near plane
-    uint flags;          // 1: there is a last picture, 2: the motion leads to it, 4: colours show what was used
+    uint flags;          // 1: there is a last picture, 2: the motion leads to it, 4: colours show what was used,
+                         // 8: something was kept before,
+                         // 16: what is kept fits the last picture's view
     float4 old_right;    // the last picture's camera seen from the made eye's (rows; w: the way there)
     float4 old_up;
     float4 old_back;
@@ -31,6 +34,9 @@ cbuffer C : register(b0) {
     float bar;           // the picture's black bar at each side, left out (pixels)
     float full;          // the picture's width with them
     float3 unused;
+    float4 kept_right;   // the camera of what was kept seen from the last picture's (rows; w: the way there)
+    float4 kept_up;
+    float4 kept_back;
 };
 
 Texture2D<float>  depth     : register(t0);
@@ -42,12 +48,15 @@ Texture2D<float>  guide     : register(t5);
 Texture2D<float2> way       : register(t6);
 Texture2D<float>  shaped    : register(t7);
 Texture2D<uint>   landed    : register(t8);
+Texture2D<float4> kept_old  : register(t9);
+Texture2D<float4> kept      : register(t10);
 
 RWTexture2D<float>  out_guide  : register(u0);
 RWTexture2D<float2> out_way    : register(u1);
 RWTexture2D<float>  out_shaped : register(u2);
 RWTexture2D<uint>   out_landed : register(u3);
 RWTexture2D<float4> result     : register(u4);
+RWTexture2D<float4> out_kept   : register(u5);
 
 SamplerState edge : register(s0);
 
@@ -67,14 +76,15 @@ bool goes_to(float before, float a, float b, float after) {
 
 // How a still point of the made picture moved since the made eye's last one, from the cameras.
 // `z` 0: only what the turn of the head did.
-float2 with_head(float2 at, float z) {
+float2 between(float2 at, float z, float4 right, float4 up, float4 back) {
     float2 p = at + 0.5;
     float3 v = float3((p / float2(size) * 2 - 1) * float2(extent.x, -extent.y), -1);
-    float3 q = float3(dot(old_right.xyz, v), dot(old_up.xyz, v), dot(old_back.xyz, v));
-    q += float3(old_right.w, old_up.w, old_back.w) * (z / near_plane);
+    float3 q = float3(dot(right.xyz, v), dot(up.xyz, v), dot(back.xyz, v));
+    q += float3(right.w, up.w, back.w) * (z / near_plane);
     if (-q.z <= 0.1) return 0;
     return (0.5 + float2(0.5, -0.5) / extent * q.xy / -q.z) * float2(size) - p;
 }
+float2 with_head(float2 at, float z) { return between(at, z, old_right, old_up, old_back); }
 
 // --- 1 ---
 
@@ -300,6 +310,67 @@ bool goes_on(float2 from, float2 to, float z, float floor_z, float step) {
     return true;
 }
 
+// --- 0 ---
+
+// What this eye saw behind the hands and what they hold, kept from before they covered it: half the
+// picture's size, the depth in alpha (below 0: never seen). Neither the frame nor the last picture
+// shows what a fast hand uncovers.
+
+// The place in what is kept (its texels) of a place of the picture.
+float2 kept_at(float2 p) { return (p + 0.5) * 0.5; }
+int2 kept_size() { return (int2(size) + 1) / 2; }
+
+// What is kept at a place of its picture; one colour, not a mix with where nothing was.
+float4 kept_there(Texture2D<float4> from, float2 p) {
+    float2 at = kept_at(p);
+    int2 last = kept_size() - 1;
+    float4 own = from.Load(int3(clamp(int2(floor(at)), int2(0, 0), last), 0));
+    int2 base = int2(floor(at - 0.5));
+    float2 f = at - 0.5 - float2(base);
+    float4 sum = 0;
+    [unroll] for (int i = 0; i < 4; i++) {
+        int2 o = int2(i & 1, i >> 1);
+        float4 v = from.Load(int3(clamp(base + o, int2(0, 0), last), 0));
+        float2 k = lerp(1 - f, f, float2(o));
+        if (v.a >= 0 && abs(v.a - own.a) <= 0.1 * own.a + 1e-5) sum += float4(v.rgb, 1) * k.x * k.y;
+    }
+    return own.a < 0 || sum.a <= 0 ? own : float4(sum.rgb / sum.a, own.a);
+}
+
+[numthreads(8, 8, 1)]
+void keep_cs(uint3 id : SV_DispatchThreadID) {
+    if (any(int2(id.xy) >= kept_size())) return;
+    float2 p = float2(id.xy) * 2 + 0.5;
+    // (Not beside them either: their edge is soft, and a fast one leaves a trail.)
+    float close = old_wide(p).y;
+    float2 unit = float2(size) / float2(active);
+    static const int2 ROUND[8] = {int2(-5, 0), int2(5, 0), int2(0, -5), int2(0, 5),
+                                  int2(-4, -4), int2(4, -4), int2(-4, 4), int2(4, 4)};
+    [unroll] for (int i = 0; i < 8; i++) {
+        close = max(close, old_z(p + float2(ROUND[i]) * unit));
+    }
+    if (close <= near_plane / 0.8) {
+        out_kept[id.xy] = float4(old_at(p), old_z(p));
+        return;
+    }
+    float4 got = -1, last = -1;
+    [branch] if (flags & 8) {
+        float z = 0;
+        [loop] for (int k = 0; k < 5; k++) {
+            float2 o = p + between(p, z, kept_right, kept_up, kept_back);
+            if (any(o < -0.5) || any(o > float2(size) - 0.5)) break;
+            float4 was = kept_there(kept_old, o);
+            if (was.a < 0) break;
+            if (abs(was.a - z) <= 0.02 * z + 1e-6) { got = was; break; }
+            // (At an edge it goes from one thing to the other and back: the nearer one, then.)
+            if (k == 4) got = was.a > last.a ? was : last;
+            last = was;
+            z = was.a;
+        }
+    }
+    out_kept[id.xy] = got;
+}
+
 // How many points of the made picture lie between a point of the frame and the ones beside it (1: as
 // it was). At a slant they can be too far apart to be joined, and still be of one thing.
 float drawn_out(int s, int y) {
@@ -418,6 +489,39 @@ bool past_border(int x, float z) {
     return at < 0 || at > size.x - 1.0;
 }
 
+// Can a thing this far be at this point of the made picture? The frame would show it, if nothing nearer
+// was before it there.
+bool could_be(int2 p, float z) {
+    float at = float(p.x) - shift * z;
+    if (at < 0 || at > size.x - 1.0) return true;
+    int x = int(round(at)), last = int(size.x) - 1;
+    float most = max(guide.Load(int3(x, p.y, 0)),
+                     max(guide.Load(int3(max(x - 2, 0), p.y, 0)), guide.Load(int3(min(x + 2, last), p.y, 0))));
+    return most > z * 0.85;
+}
+
+// The hand and what it holds, that went far and turned: each part went its own way, and what the frame
+// does not show of it (a gun's rail behind the thumb) goes on from a part close to it that it does show,
+// with no step between them in the last picture. The place there (below 0: none).
+static const int2 CLOSE[14] = {int2(0, -3), int2(0, 3), int2(0, -8), int2(0, 8), int2(0, -16), int2(0, 16), int2(0, -28),
+                               int2(0, 28), int2(0, -44), int2(0, 44), int2(-8, 0), int2(8, 0), int2(-24, 0), int2(24, 0)};
+float2 carried(int2 p, float floor_z) {
+    float2 found = -1;
+    [loop] for (int i = 0; i < 14 && found.x < 0; i++) {
+        int2 c = p + CLOSE[i];
+        if (any(c < 0) || any(c >= int2(size))) continue;
+        float cz = made_z(c);
+        if (cz < near_plane / 1.5 || cz < floor_z) continue;
+        float2 m = moved(c), turn = with_head(float2(p), 0);
+        if (all(abs(m - turn) <= 12) || all(abs(m) <= 12)) continue;
+        float2 o = float2(p) + m;
+        if (!in_old(o)) continue;
+        float there = old_z(o);
+        if (abs(there - cz) < 0.15 * cz && could_be(p, there) && goes_on(float2(c) + m, o, cz, max(floor_z, cz * 0.7), 0.9)) found = o;
+    }
+    return found;
+}
+
 // Made into two passes, with HOLES (where nothing landed) and without it: the many points where
 // something did are not slowed down by what only the others need. (The whole of it in the pass itself,
 // not in a function they share: the Windows compiler loses a `return` out of two loops there.)
@@ -463,6 +567,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // may be a third thing, that moves: `as_one` waits for that to be looked at.)
     float far_limit = 0;
     bool as_one = false;
+    float2 sides = -1;
+    float3 mark = 0;
     float2 behind_way = hole && !crack && far_x >= 0 ? moved_behind(int2(far_x, p.y), far_x > p.x ? 1 : -1) : 0;
     if (hole && !crack && other_x >= 0 && (flags & 1)) {
         float other_z = made_z(int2(other_x, p.y));
@@ -472,8 +578,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         if (all(abs(a - b) < 1.5) && in_old(o)) {
             float d = old_z(o);
             if (abs(d - far_z) < 0.04 * far_z + 1e-5 || abs(d - other_z) < 0.04 * other_z) {
-                result[p] = show(old_at(o), float3(0, 0.6, 0.6));
-                return;
+                sides = o;
+                mark = float3(0, 0.6, 0.6);
             }
             // (Farther than an arm reaches, that is somebody or something who stood there; if they walked
             // away, `gone` says so.)
@@ -485,19 +591,54 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         far_limit = other_z * (world ? 1.15 : 0.8);
         // The near side moved by itself (a car that comes out from behind the gun): as much of it as
         // this eye saw reaches as far as its own way says, over what was behind it then.
-        [branch] if (!world) {
+        [branch] if (!world && sides.x < 0) {
             float2 m = moved_behind(int2(other_x, p.y), other_x > p.x ? 1 : -1);
+            // The hand and what it holds, that went far: each part's way goes with its own distance (a
+            // torch behind a finger went less far than the finger). The nearest one that fits.
+            // (Not the seat of a car that turns: it turns with the head.)
+            float2 turn = with_head(pf, 0);
+            bool went = other_z > near_plane / 1.5 && any(abs(m - turn) > 12) && any(abs(m) > 12);
+            [branch] if (went) {
+                float2 slope = (m - turn) / other_z;
+                float from = other_z * 1.1, to = max(other_z * 0.45, far_z * 1.05 + 1e-5);
+                int steps = clamp(int(length(slope) * (from - to) * 0.5), 4, 32);
+                float by = (from - to) / float(steps);
+                float2 found = -1;
+                [loop] for (int i = 0; i <= steps && found.x < 0; i++) {
+                    float d = from - by * i;
+                    float2 o = pf + turn + slope * d;
+                    float there = old_z(o);
+                    if (!in_old(o) || abs(there - d) > max(by, 0.015 * d)) continue;
+                    o = pf + turn + slope * there;
+                    if (in_old(o) && abs(old_z(o) - there) <= 0.03 * there && could_be(p, there)) found = o;
+                }
+                [branch] if (found.x >= 0) {
+                    result[p] = show(old_at(found), float3(0.6, 0, 1));
+                    return;
+                }
+            }
             float2 its = pf + m;
-            if (in_old(its)) {
+            if (!went && in_old(its)) {
                 float d = old_z(its);
                 float floor_z = far_z * 1.05 + 1e-5;
                 if (d > max(floor_z, other_z * 0.7) && d < other_z * 1.3
                     && goes_on(float2(other_x, p.y) + m, its, other_z, floor_z, 0.8)) {
-                    result[p] = show(old_at(its), float3(1, 0.6, 0.8));
-                    return;
+                    sides = its;
+                    mark = float3(1, 0.6, 0.8);
                 }
             }
         }
+    }
+
+    [branch] if (hole && sides.x >= 0) {
+        // (A part of the gun can be before that, that the frame does not show in all of this row.)
+        float2 its = carried(p, max(far_z * 1.12, near_plane / 1.5));
+        if (its.x >= 0) {
+            sides = its;
+            mark = float3(1, 0.3, 0.6);
+        }
+        result[p] = show(old_at(sides), mark);
+        return;
     }
 
     // A near thing that the frame's border cuts goes on past it, and this eye sees more of it: moved
@@ -612,10 +753,37 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                     float behind_z = max(min((far_z + near_z) * 0.5, far_z * 1.12), near_z * 0.25);
                     // The side goes away from the eye: what is not the head's turn is less there.
                     float side_z = old_z(q);
+                    float2 turn = with_head(pf, 0);
                     if (side_z > behind_z && side_z < near_z) {
-                        float2 turn = with_head(pf, 0);
                         float2 nearer = pf + turn + (near_way - turn) * (side_z / near_z);
                         if (in_old(nearer) && old_z(nearer) > behind_z) q = nearer;
+                    }
+                    // The hand went far since. Which point of its side is this, by its own distance? One of a
+                    // side that is turned away now leads to somewhere else again: that is where the thing
+                    // was, and not a part of it.
+                    [branch] if (near_z > near_plane / 1.5 && any(abs(near_way - turn) > 12)) {
+                        // (How the way changes with the distance: as for what is only carried along, or as
+                        // it is seen to beside the edge, if it turned too.)
+                        float2 slope = (near_way - turn) / near_z;
+                        float most = 0;
+                        [loop] for (int i = 0; i < 9; i++) {
+                            int2 c = e + int2(dir * (8 + 28 * (i % 3)), (i / 3 - 1) * 28);
+                            if (any(c < 0) || any(c >= int2(size))) continue;
+                            float cz = made_z(c), off = abs(cz - near_z) / near_z;
+                            if (off > 0.35 || off <= most) continue;
+                            most = off;
+                            slope = lerp((near_way - turn) / near_z, (moved(c) - near_way) / (cz - near_z), smoothstep(0.02, 0.08, off));
+                        }
+                        float2 last = q;
+                        [loop] for (int n = 0; n < 5; n++) {
+                            last = q;
+                            if (in_old(q)) q = pf + near_way + slope * (max(old_z(q), behind_z) - near_z);
+                        }
+                        if (any(abs(q - last) > 3) || !in_old(q)) near_z = -1;
+                        // (Just at its old edge it can hold still too: a thread, along where the hand was. Between
+                        // two parts of a gun that moved with it, its edge is what is there.)
+                        else if (hole && (far_z < near_plane / 1.5 || all(abs(behind_way - turn) <= 12))
+                                 && old_range(q).x < behind_z) near_z = -1;
                     }
                     // (If it moved as what is behind it did, the place is sure, and a finger before a gun
                     // is a step that can be taken.)
@@ -630,14 +798,15 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                         result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                         return;
                     }
-                    if (hole || d > behind_z) {
+                    if (near_z > 0 && (hole ? could_be(p, d) : d > behind_z)) {
                         if (goes_on(float2(hi, p.y) + near_way, q, near_z, behind_z, step)) {
                             result[p] = show(old_at(q), hole ? float3(0, 0.5, 1) : float3(1, 1, 0));
                             return;
                         }
                     }
                     // Its edge, softer than its depth: as this eye had it.
-                    if ((!hole || held) && old_range(q).y > max(behind_z, near_z * 0.5) && apart < 12) {
+                    if ((hole ? held : abs(hi - p.x) <= 12) && could_be(p, old_range(q).y)
+                        && old_range(q).y > max(behind_z, near_z * 0.5) && apart < 12) {
                         result[p] = show(old_at(q), float3(1, 0.7, 0.3));
                         return;
                     }
@@ -696,7 +865,20 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         // made eye's own last picture has it with what is behind it there.
         int s = int(landed.Load(int3(p, 0)) & 4095u);
         [branch] if ((asuint(shaped.Load(int3(s, p.y, 0))) & 1u) && (flags & 1)) {
-            float2 q = pf + moved(p);
+            float2 m = moved(p);
+            float2 q = pf + m;
+            // (Of a hand that went far that place is not so exact: from a little inside it, not to draw
+            // a thread of what is behind.)
+            float far = width / 64;
+            [branch] if (z > near_plane / 1.5 && any(abs(m - with_head(pf, 0)) > far) && any(abs(m) > far)) {
+                float2 unit = float2(size) / float2(active);
+                float2 from = q;
+                [loop] for (int i = 0; i < 9 && old_range(q).x < z * 0.7; i++) {
+                    // (The last turn: none of them, as it was.)
+                    float2 by = float2(i & 2 ? 0 : (i & 1 ? -1 : 1), i & 2 ? (i & 1 ? -1 : 1) : 0);
+                    q = i < 8 ? from + by * unit * (i < 4 ? 2 : 4) : from;
+                }
+            }
             if (in_old(q) && abs(old_wide(q).y - z) < 0.12 * z + 1e-5) {
                 result[p] = show(old_at(q), float3(1, 0, 1));
                 return;
@@ -719,7 +901,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             // same place for both eyes, and a border between them would be seen.)
             float2 q = pf + moved(p);
             float2 r = old_range(q);
-            if (in_old(q) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
+            // (Beside where the hand was, that thing's soft edge would be left as a line.)
+            float edge_z = z < near_plane / 1.5 ? old_wide(q).y : 0;
+            if (in_old(q) && edge_z < max(near_plane / 1.5, z * 1.15) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
                 result[p] = show(lerp(frame_at(p), old_at(q), slant), float3(0.5, 0.5, 0));
                 return;
             }
@@ -758,7 +942,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float2 m = moved(c);
             if (as_same(m, with_head(float2(c), cz))) continue;
             float2 o = pf + m;
-            if (in_old(o) && abs(old_z(o) - cz) < 0.12 * cz) {
+            if (in_old(o) && abs(old_z(o) - cz) < 0.12 * cz && could_be(p, cz)) {
                 result[p] = show(old_at(o), float3(0.4, 0.2, 0));
                 return;
             }
@@ -776,9 +960,13 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         result[p] = show(old_at(q), float3(0, 1, 0));
         return;
     }
+    // What is behind says how near what is seen there can be; not if it is the hand too, that moved.
+    float still_z = far_z * 1.15;
+    if (far_z > near_plane / 1.5 && any(abs(behind_way - with_head(float2(far_x, p.y), far_z)) > 3)) still_z = 0;
     // Something else was there: with the motion of something as far as it, if that moves by itself.
     float2 alike = -1;
     bool gone = false;
+    bool left = false; // (and it was no part of the hand: it can still be in what is kept)
     [branch] if (seen) {
         static const int FAR[8] = {1, 4, 8, 16, 32, 64, 128, 256};
         float want = old_z(q);
@@ -812,7 +1000,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float there = old_z(o);
             // (Nearer than the near side: only what still stands where it stood.)
             bool mover = any(abs(moved(pick) - with_head(float2(pick), made_z(pick))) > 1.5);
-            if (abs(there - made_z(pick)) < 0.15 * there && (there <= limit || !mover)) {
+            if (abs(there - made_z(pick)) < 0.15 * there && (there <= limit || !mover) && could_be(p, there)) {
                 alike = o;
                 if (gone || mover) {
                     result[p] = show(old_at(o), float3(0, 1, 1));
@@ -826,11 +1014,12 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 int2 now = int2(round(q - moved(pick)));
                 float now_z = all(now >= 0) && all(now < int2(size)) ? made_z(now) : -1;
                 gone = now_z < 0 ? all(abs(pick - p) < width / 24) : abs(now_z - want) < 0.15 * want;
+                left = gone && want <= near_plane / 0.8;
             }
             want = there;
         }
     }
-    if (as_one && !gone) {
+    if (as_one && !gone && could_be(p, old_z(q))) {
         result[p] = show(old_at(q), float3(0, 0.6, 0.6));
         return;
     }
@@ -844,7 +1033,9 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             if (!in_old(o)) break;
             float there = old_z(o);
             if (abs(there - d) <= 0.05 * d + 1e-5) {
-                if (old_wide(o).y > far_limit) break;
+                float most = far_limit > near_plane / 1.5 ? max(min(near_plane / 0.8, far_limit * 0.65), still_z) : far_limit;
+                if (old_wide(o).y > most) break;
+                if (!could_be(p, old_wide(o).y)) break;
                 result[p] = show(old_at(o), float3(0, 0.3, 0));
                 return;
             }
@@ -858,10 +1049,30 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             float2 r = old_range(n);
             float2 wide = float2(4, 0) * float2(size) / float2(active);
             float most = max(r.y, max(old_z(n + wide), old_z(n - wide)));
-            if (most > near_z * 0.7 && r.y < near_z * 1.1) {
+            if (most > near_z * 0.7 && r.y < near_z * 1.1 && could_be(p, r.y)) {
                 result[p] = show(old_at(n), float3(1, 0.5, 0));
                 return;
             }
+        }
+    }
+    // What this eye saw there before the hand came. (Kept by the cameras: not the inside of a car that
+    // goes along with them.)
+    // (Between two parts of the hand nothing beside says it.)
+    bool stood = far_z > near_plane / 1.5
+                 || all(abs(behind_way - with_head(float2(far_x, p.y), far_z)) < 1.5);
+    [branch] if ((flags & 16) && !left && stood) {
+        float z = far_z;
+        [loop] for (int k = 0; k < 5; k++) {
+            float2 o = pf + with_head(pf, z);
+            if (any(o < -0.5) || any(o > float2(size) - 0.5)) break;
+            float4 was = kept_there(kept, o);
+            if (was.a < 0) break;
+            if (abs(was.a - z) <= 0.05 * z + 1e-5) {
+                if (!could_be(p, was.a)) break;
+                result[p] = show(was.rgb, float3(0, 0, 1));
+                return;
+            }
+            z = was.a;
         }
     }
     // Its soft edge reaches a little into what is behind: from just beside, then.
@@ -889,13 +1100,15 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // Whatever this eye had there, if it was not the near thing itself: a little out of place is
     // better than a piece of what is beside.
     float thing = (near_z > 0 ? near_z : other_x >= 0 ? made_z(int2(other_x, p.y)) : 1) * 0.8;
-    [branch] if (seen && old_z(q) < thing) {
+    // (Nor any other part of the hand and of what it holds, that went farther than it is wide.)
+    if (thing > near_plane / 1.5) thing = max(min(near_plane / 0.8, thing * 0.9), still_z);
+    [branch] if (seen && old_z(q) < thing && could_be(p, old_z(q))) {
         // (From just beside, if the near thing's soft edge was there.)
         float2 o = q;
         float2 unit = float2(size) / float2(active);
-        [loop] for (int k = 0; k < 8 && old_range(o).y >= thing; k++) {
+        [loop] for (int k = 0; k < 8 && (old_range(o).y >= thing || !could_be(p, old_range(o).y)); k++) {
             float2 by = q + float2(k & 2 ? 0 : (k & 1 ? -1 : 1), k & 2 ? (k & 1 ? -1 : 1) : 0) * unit * (k < 4 ? 2 : 4);
-            if (in_old(by) && old_range(by).y < thing) o = by;
+            if (in_old(by) && old_range(by).y < thing && could_be(p, old_range(by).y)) o = by;
         }
         result[p] = show(old_at(o), float3(0.6, 0.3, 1));
         return;
@@ -906,7 +1119,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         [loop] for (int k = 0; k < 10; k++) {
             float2 o = q + float2(far_x > p.x ? ASIDE[k] : -ASIDE[k], 0);
             if (!in_old(o)) break;
-            if (old_range(o).y < thing) {
+            if (old_range(o).y < thing && could_be(p, old_range(o).y)) {
                 result[p] = show(old_at(o), float3(0.6, 0.3, 1));
                 return;
             }

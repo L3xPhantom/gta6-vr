@@ -56,6 +56,9 @@ cbuffer C : register(b0) {
     // alt: 0 the picture is from between the eyes; 1 it was drawn for this eye (shown as it is);
     // 2 it was drawn for the other eye (moved the whole way, gaps from hsrc when `hist`).
     float alt; float hist; float hist_used_x; float hist_used_y;
+    // (0.5.95) For the markers: the camera the interface was drawn for (world, Z up). `cam_right.w`,
+    // `cam_forward.w`: the view's tangents to a side and up; `cam_up.w`: there is a memory (t2).
+    float4 cam_right; float4 cam_forward; float4 cam_up;
 };
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -171,7 +174,106 @@ float4 ps(V i) : SV_Target {
 
 // The game's interface for its panel: alpha kept. c.alpha mode (`view`): 0 the colour is already
 // multiplied by alpha, 1 it is not, 2 alpha counts the other way (1 = see-through). `k`: brightness.
+// (0.5.86) For the markers over the world, the interface is drawn again in parts: `steps` 1 its rows
+// `depth_used` (from, to) without what is written about a marker, 2 that alone. Its place is `alt`,
+// `hist`, `hist_used_x`, `hist_used_y` (left, top, right, bottom), and `fill` how much lower than in
+// a 16:9 interface it is. `written`: how much it is there, from the plain edge of its box.
+// (0.5.95) `steps` 3: what sticks out over the radar's top (an icon at its edge), for the panel.
+float written() {
+    float a = 1.0;
+    [loop] for (int n = 0; n < 5; n++) {
+        float4 c = saturate(src.SampleLevel(smp, float2(0.5415, 0.5 + (n - 2) * 0.04 * fill), 0));
+        if (view == 2) c.a = 1.0 - c.a;
+        a = min(a, c.a);
+    }
+    return saturate(a * 8.0);
+}
+
+// (0.5.97) What can be done with a marker comes a moment before the box of what is written about it,
+// and goes down as the box grows: whether there is anything where its buttons or the box's edge pass.
+// Then nothing there is remembered; a part alone would cut the icons in two (0.5.91 to 0.5.95).
+bool writing() {
+    float a = 0.0;
+    [loop] for (int n = 0; n < 72; n++) {
+        float x = n % 3 == 0 ? 0.5415 : (n % 3 == 1 ? 0.553 : 0.5565);
+        float4 c = saturate(src.SampleLevel(smp, float2(x, 0.5 + (0.01 + (n / 3) * 0.0075) * fill), 0));
+        a = max(a, view == 2 ? 1.0 - c.a : c.a);
+    }
+    return a > 0.0;
+}
+
+bool in_card(float2 uv) {
+    return uv.x > alt && uv.x < hist_used_x && uv.y > hist && uv.y < hist_used_y;
+}
+
+// How much the radar is there: it covers these places whole, or none.
+float radar() {
+    float a = 1.0;
+    [loop] for (int n = 0; n < 6; n++) {
+        float2 at = float2(0.04 + 0.08 * (n % 3), depth_used.y + (n < 3 ? 0.04 : 0.14) * fill);
+        float4 c = saturate(src.SampleLevel(smp, at, 0));
+        if (view == 2) c.a = 1.0 - c.a;
+        a = min(a, c.a);
+    }
+    return saturate(a * 8.0);
+}
+
+// The place over the radar's top (`math::radar_top`).
+bool over_radar(float2 uv) {
+    return uv.x < RADAR_WIDE && uv.y > depth_used.y - RADAR_OVER * fill;
+}
+
+// (0.5.95) What the game writes about a marker covers the markers behind it in its picture, over a
+// much wider part of the view than it is shown on. So the markers are remembered by the direction
+// they were seen in: a picture of all the directions around (yaw across, 120 degrees of pitch down).
+static const float TURN = 6.2831853;
+static const float PITCHES = 2.0943951;
+
+float4 remembered(float2 uv) {
+    float2 t = (uv - 0.5) * 2.0 * float2(cam_right.w, -cam_forward.w);
+    float3 d = normalize(cam_forward.xyz + cam_right.xyz * t.x + cam_up.xyz * t.y);
+    float2 at = float2(0.5 + atan2(d.x, d.y) / TURN, 0.5 - asin(clamp(d.z, -1.0, 1.0)) / PITCHES);
+    return hsrc.SampleLevel(smp, at, 0);
+}
+
+// Puts what the interface shows now into that memory; what cannot be seen now stays as it was.
+float4 ps_remember(V i) : SV_Target {
+    float yaw = (i.uv.x - 0.5) * TURN;
+    float pitch = (0.5 - i.uv.y) * PITCHES;
+    float3 d = float3(sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), sin(pitch));
+    float ahead = dot(d, cam_forward.xyz);
+    if (ahead < 0.05) discard;
+    float2 t = float2(dot(d, cam_right.xyz), dot(d, cam_up.xyz)) / ahead;
+    float2 uv = 0.5 + t / (2.0 * float2(cam_right.w, -cam_forward.w));
+    // Not the icons kept at the view's edges, which are of places outside it.
+    if (uv.x < 0.05 || uv.x > 0.95 || uv.y < depth_used.x || uv.y > depth_used.y) discard;
+    // Nor the marker looked at, which has the ring around it, its icon larger and the distance below
+    // until another is (also as the head turns away from it): it stays as it was seen before.
+    float2 m = (uv - 0.5) / float2(1.0, fill);
+    if (m.x > -0.1 && m.x < 0.06 && m.y > -0.07 && m.y < 0.08) discard;
+    if (in_card(uv) && (written() > 0.0 || writing())) discard;
+    if (over_radar(uv) && radar() > 0.0) discard;
+    float4 c = saturate(src.SampleLevel(smp, uv, 0));
+    if (view == 2) c.a = 1.0 - c.a;
+    if (view == 1) c.rgb *= c.a;
+    return c;
+}
+
 float4 ps_ui(V i) : SV_Target {
+    float there = 1.0;
+    float behind = 0.0;
+    if (steps == 1) {
+        i.uv.y = lerp(depth_used.x, depth_used.y, i.uv.y);
+        if (in_card(i.uv)) behind = written();
+        if (over_radar(i.uv)) there = 1.0 - radar();
+    } else if (steps == 2) {
+        i.uv = lerp(float2(alt, hist), float2(hist_used_x, hist_used_y), i.uv);
+        there = written();
+    } else if (steps == 3) {
+        i.uv = lerp(float2(0.0, depth_used.y - RADAR_OVER * fill), float2(RADAR_WIDE, depth_used.y), i.uv);
+        there = radar();
+    }
+    if (there <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     // (0.5.16) The game's centre reticle: a small round hole in the middle of the interface
     // (`max_shift` here: its radius in heights of the picture; 0 = none).
     if (max_shift > 0.0) {
@@ -183,9 +285,13 @@ float4 ps_ui(V i) : SV_Target {
     float4 c = saturate(src.SampleLevel(smp, i.uv, 0));
     if (view == 2) c.a = 1.0 - c.a;
     if (view == 1) c.rgb *= c.a;
+    if (behind > 0.0) {
+        c *= 1.0 - behind;
+        if (cam_up.w > 0.0) c += remembered(i.uv) * behind;
+    }
     if (c.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     float3 straight = saturate(c.rgb / c.a * k);
-    return float4(encode(straight) * c.a, c.a);
+    return float4(encode(straight) * c.a, c.a) * there;
 }
 
 // How far (in widths of the picture) what is seen at `uv` of the game's picture moves sideways
@@ -422,6 +528,9 @@ pub(crate) struct Stereo {
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
     /// metres (0: off).
     pub afw_baseline: f32,
+    /// (0.5.99) The game blurs its picture now (its markers, its weapon wheel): what is near runs out
+    /// past the edge its depth gives, which `own_other_eye` cuts along.
+    pub blurred: bool,
 }
 
 pub(crate) struct Renderer {
@@ -432,6 +541,7 @@ pub(crate) struct Renderer {
     ps: Vec<u8>,
     ps_stereo: Vec<u8>,
     ps_ui: Vec<u8>,
+    ps_remember: Vec<u8>,
     srv_heap: ID3D12DescriptorHeap,
     srv_size: usize,
     allocators: Vec<ID3D12CommandAllocator>,
@@ -451,6 +561,11 @@ pub(crate) struct Renderer {
     eyes: Option<[Targets; 2]>,
     /// The game's interface on a panel of its own.
     ui: Option<Targets>,
+    /// (0.5.86) Rows its images have below the interface, for the markers' parts.
+    ui_room: u32,
+    /// (0.5.95) The markers seen around while they are open.
+    memory: Option<Memory>,
+    memory_failed: bool,
     /// (0.5.19) PureDark AFW, and the read fence's value after the last list it was recorded in
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
@@ -462,6 +577,18 @@ pub(crate) struct Renderer {
     /// (0.5.67) The last made picture was `own_other_eye`'s, not PureDark's (for the log).
     own_made: bool,
 }
+
+/// (0.5.95) The markers seen, by their direction in the world (`ps_remember`).
+struct Memory {
+    image: Targets,
+    /// Where the camera was when it was last emptied; `None`: the markers are closed.
+    place: Option<[f32; 3]>,
+}
+
+const MEMORY_SIZE: (u32, u32) = (4096, 1365);
+const MEMORY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+/// The directions are of no use from this far (m) from where they were seen.
+const MEMORY_REACH: f32 = 4.0;
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
 /// then the interface (four times: the table is four wide).
@@ -479,6 +606,11 @@ pub(crate) struct UiLook {
     pub brightness: f32,
     /// (0.5.16) Radius of the hole over the centre reticle, in heights of the picture (0: none).
     pub hide_center: f32,
+    /// (0.5.86) The markers are open: their parts are drawn too, below (`math::markers_at`).
+    pub markers: bool,
+    /// (0.5.95) The camera the interface was drawn for, and the tangents of its view (to a side,
+    /// up); None: not known, and the markers behind what is written are not shown.
+    pub view: Option<(crate::cam::Cam, (f32, f32))>,
 }
 
 type SerializeRootSignature = unsafe extern "system" fn(
@@ -556,7 +688,7 @@ pub(crate) unsafe fn serialize_root(
 }
 
 /// 32-bit values of the shaders' constants.
-const CONSTANTS: usize = 20;
+const CONSTANTS: usize = 32;
 
 unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
     // The game's picture (t0) and its depth (t1); this eye's own last picture (t2) and its depth (t3).
@@ -773,16 +905,19 @@ impl Renderer {
         // (0.5.17) The edge fade goes in as a #define (the shaders are made once a session).
         let cfg = crate::config::get();
         let source = format!(
-            "#define EDGE_FADE {:.4}\n#define DEPTH_NEAREST {}\n#define FINE_FILTER {}\n#define SHARPEN {:.4}\n{SHADER}",
+            "#define EDGE_FADE {:.4}\n#define DEPTH_NEAREST {}\n#define FINE_FILTER {}\n#define SHARPEN {:.4}\n#define RADAR_WIDE {:.4}\n#define RADAR_OVER {:.4}\n{SHADER}",
             cfg.edge_fade,
             u32::from(cfg.stereo_depth_nearest),
             u32::from(cfg.fine_filter),
-            cfg.sharpen
+            cfg.sharpen,
+            crate::math::RADAR_WIDE,
+            crate::math::RADAR_OVER
         );
         let vs = compile(&source, s!("vs"), s!("vs_5_0"))?;
         let ps = compile(&source, s!("ps"), s!("ps_5_0"))?;
         let ps_stereo = compile(&source, s!("ps_stereo"), s!("ps_5_0"))?;
         let ps_ui = compile(&source, s!("ps_ui"), s!("ps_5_0"))?;
+        let ps_remember = compile(&source, s!("ps_remember"), s!("ps_5_0"))?;
         let srv_heap: ID3D12DescriptorHeap = device
             .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -820,6 +955,7 @@ impl Renderer {
             ps,
             ps_stereo,
             ps_ui,
+            ps_remember,
             srv_heap,
             srv_size,
             allocators,
@@ -833,6 +969,9 @@ impl Renderer {
             targets: None,
             eyes: None,
             ui: None,
+            ui_room: 0,
+            memory: None,
+            memory_failed: false,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
             own: Default::default(),
@@ -982,8 +1121,10 @@ impl Renderer {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
+        room: u32,
     ) -> Result<(), String> {
         self.clear_ui_targets();
+        self.ui_room = room;
         self.ui = Some(self.make_targets(raw, format, width, height, &self.ps_ui)?);
         Ok(())
     }
@@ -1189,24 +1330,36 @@ impl Renderer {
 
     /// One triangle over the whole of image `index` of `t`, with `constants`.
     unsafe fn fill(&self, t: &Targets, index: usize, constants: &[u32; CONSTANTS]) {
+        let all = [0, 0, t.width as i32, t.height as i32];
+        self.fill_part(t, index, constants, all);
+    }
+
+    /// Only `at` of the image (pixels: left, top, width, height).
+    unsafe fn fill_part(
+        &self,
+        t: &Targets,
+        index: usize,
+        constants: &[u32; CONSTANTS],
+        at: [i32; 4],
+    ) {
         let list = &self.list;
         let rtv = D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: t.heap.GetCPUDescriptorHandleForHeapStart().ptr + index * t.rtv_size,
         };
         list.SetGraphicsRoot32BitConstants(1, CONSTANTS as u32, constants.as_ptr().cast(), 0);
         list.RSSetViewports(&[D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: t.width as f32,
-            Height: t.height as f32,
+            TopLeftX: at[0] as f32,
+            TopLeftY: at[1] as f32,
+            Width: at[2] as f32,
+            Height: at[3] as f32,
             MinDepth: 0.0,
             MaxDepth: 1.0,
         }]);
         list.RSSetScissorRects(&[RECT {
-            left: 0,
-            top: 0,
-            right: t.width as i32,
-            bottom: t.height as i32,
+            left: at[0],
+            top: at[1],
+            right: at[0] + at[2],
+            bottom: at[1] + at[3],
         }]);
         // The image is handed over as a render target and goes back as one (XR_KHR_D3D12_enable).
         list.OMSetRenderTargets(1, Some(&rtv), false, None);
@@ -1228,6 +1381,87 @@ impl Renderer {
         Ok(())
     }
 
+    /// Makes the markers' memory, empty.
+    unsafe fn make_memory(&self) -> Result<Memory, String> {
+        let (width, height) = MEMORY_SIZE;
+        let mut tex: Option<ID3D12Resource> = None;
+        self.device
+            .CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                },
+                D3D12_HEAP_FLAG_NONE,
+                &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Alignment: 0,
+                    Width: u64::from(width),
+                    Height: height,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: MEMORY_FORMAT,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                    Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                },
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                Some(&D3D12_CLEAR_VALUE {
+                    Format: MEMORY_FORMAT,
+                    Anonymous: D3D12_CLEAR_VALUE_0 { Color: [0.0; 4] },
+                }),
+                &mut tex,
+            )
+            .map_err(|e| format!("CreateCommittedResource: {e}"))?;
+        let tex = tex.ok_or("CreateCommittedResource gave nothing")?;
+        Ok(Memory {
+            image: self.make_targets(
+                &[tex.as_raw()],
+                MEMORY_FORMAT,
+                width,
+                height,
+                &self.ps_remember,
+            )?,
+            place: None,
+        })
+    }
+
+    /// Whether the markers are remembered now, seen from `view`; and whether the memory is to be
+    /// emptied first (just opened, or gone far).
+    unsafe fn use_memory(&mut self, look: &UiLook) -> (bool, bool) {
+        let seen = look
+            .view
+            .filter(|(c, t)| look.markers && c.sane() && t.0 > 0.1 && t.1 > 0.1);
+        let Some((cam, _)) = seen else {
+            if let Some(m) = self.memory.as_mut().filter(|_| !look.markers) {
+                m.place = None;
+            }
+            return (false, false);
+        };
+        if self.memory.is_none() && !self.memory_failed {
+            match self.make_memory() {
+                Ok(m) => self.memory = Some(m),
+                Err(e) => {
+                    self.memory_failed = true;
+                    log!("headset: the markers are not remembered: {e}");
+                }
+            }
+        }
+        let Some(m) = self.memory.as_mut() else {
+            return (false, false);
+        };
+        let at = [cam.m[12], cam.m[13], cam.m[14]];
+        let near = m
+            .place
+            .is_some_and(|p| crate::cuts::distance(p, at) < MEMORY_REACH);
+        if !near {
+            m.place = Some(at);
+        }
+        (true, !near)
+    }
+
     /// The frame's interface into image `ui.0` of the panel's targets, in the open list (after
     /// `begin`, which put the views of the allocator in use in place).
     unsafe fn record_ui(
@@ -1235,6 +1469,11 @@ impl Renderer {
         frame: &Frame,
         ui: Option<(usize, UiLook)>,
     ) -> windows::core::Result<()> {
+        let (remember, empty) = match ui {
+            Some((_, look)) if frame.ui.is_some() && self.ui_room > 0 => self.use_memory(&look),
+            _ => (false, false),
+        };
+        let memory = self.memory.as_ref().filter(|_| remember);
         let (Some((index, look)), Some(src), Some(t)) = (ui, frame.ui.as_ref(), self.ui.as_ref())
         else {
             return Ok(());
@@ -1246,10 +1485,16 @@ impl Renderer {
         let cpu = self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
             + (a * VIEWS + TABLE) * self.srv_size;
         let desc = srv_desc(src.format);
+        let memory_desc = srv_desc(MEMORY_FORMAT);
         for k in 0..TABLE {
+            // (0.5.95) The markers' memory is t2.
+            let (tex, desc) = match memory {
+                Some(m) if k == 2 => (&m.image.images[0], &memory_desc),
+                _ => (&src.tex, &desc),
+            };
             self.device.CreateShaderResourceView(
-                &src.tex,
-                Some(&desc),
+                tex,
+                Some(desc),
                 D3D12_CPU_DESCRIPTOR_HANDLE {
                     ptr: cpu + k * self.srv_size,
                 },
@@ -1266,7 +1511,65 @@ impl Renderer {
         constants[2] = look.alpha.min(2);
         constants[5] = look.brightness.clamp(0.2, 3.0).to_bits();
         constants[6] = look.hide_center.clamp(0.0, 0.2).to_bits();
-        self.fill(t, index, &constants);
+        let own = [0, 0, t.width as i32, t.height as i32];
+        self.fill_part(t, index, &constants, own);
+        if self.ui_room == 0 {
+            return Ok(());
+        }
+        // Below it: empty, or the markers' parts.
+        let rtv = D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: t.heap.GetCPUDescriptorHandleForHeapStart().ptr + index * t.rtv_size,
+        };
+        let below = RECT {
+            left: 0,
+            top: t.height as i32,
+            right: t.width as i32,
+            bottom: (t.height + self.ui_room) as i32,
+        };
+        self.list
+            .ClearRenderTargetView(rtv, &[0.0; 4], Some(&[below]));
+        if look.markers {
+            let card = crate::math::card_part(src.shape);
+            let rows = crate::math::markers_rows(src.shape);
+            for (to, v) in constants[8..10].iter_mut().zip(rows) {
+                *to = v.to_bits();
+            }
+            for (to, v) in constants[16..20].iter_mut().zip(card) {
+                *to = v.to_bits();
+            }
+            let whole = crate::math::card_part(crate::math::UI_SHAPE);
+            constants[12] = ((card[3] - card[1]) / (whole[3] - whole[1])).to_bits();
+            if let (Some(m), Some((cam, tan))) = (memory, look.view) {
+                let rows = [(0, tan.0), (4, tan.1), (8, 1.0)];
+                for (to, (row, last)) in constants[20..32].chunks_exact_mut(4).zip(rows) {
+                    let v = [cam.m[row], cam.m[row + 1], cam.m[row + 2], last];
+                    for (to, v) in to.iter_mut().zip(v) {
+                        *to = v.to_bits();
+                    }
+                }
+                let tex = &m.image.images[0];
+                let (read, write) = (
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                );
+                self.list
+                    .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+                if empty {
+                    let all = m.image.heap.GetCPUDescriptorHandleForHeapStart();
+                    self.list.ClearRenderTargetView(all, &[0.0; 4], None);
+                }
+                self.list.SetPipelineState(&m.image.pso);
+                self.fill(&m.image, 0, &constants);
+                self.list
+                    .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
+                self.list.SetPipelineState(&t.pso);
+            }
+            let parts = crate::math::markers_at(t.width, t.height, src.shape);
+            for (n, at) in parts.into_iter().enumerate() {
+                constants[3] = n as u32 + 1;
+                self.fill_part(t, index, &constants, at);
+            }
+        }
         Ok(())
     }
 
@@ -1357,7 +1660,24 @@ impl Renderer {
             return None;
         }
         let mut warped = None;
-        if cfg.own_other_eye {
+        // (0.5.99) In a blurred picture the plugin goes first, and ours only without it. (0.5.101) It
+        // makes the first one too: it stands still for 0.7 s when it starts, seen in the middle of a
+        // game otherwise.
+        let plugin_first =
+            cfg.own_other_eye && cfg.puredark && (stereo.blurred || !self.afw.at_work());
+        if plugin_first {
+            warped = self.afw.record(
+                &self.device,
+                &self.queue,
+                &self.list,
+                frame,
+                other,
+                stereo.bars,
+                stereo.afw_baseline,
+            );
+        }
+        let mut own_made = false;
+        if cfg.own_other_eye && warped.is_none() {
             warped = self.own.record(
                 &self.device,
                 &self.list,
@@ -1366,12 +1686,9 @@ impl Renderer {
                 stereo.bars,
                 stereo.afw_baseline,
             );
+            own_made = warped.is_some();
         }
-        let own_made = warped.is_some();
-        // (While our shaders are made, the plugin goes on if it was at work, but is not started for
-        // that second.)
-        let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
-        if warped.is_none() && cfg.puredark && !not_yet {
+        if warped.is_none() && cfg.puredark && !plugin_first {
             warped = self.afw.record(
                 &self.device,
                 &self.queue,
@@ -1472,6 +1789,7 @@ impl Drop for Renderer {
             if let Some(t) = self.ui.take() {
                 std::mem::forget(t);
             }
+            std::mem::forget(self.memory.take());
             std::mem::forget(std::mem::take(&mut self.own));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
@@ -1798,6 +2116,243 @@ pub(crate) mod tests {
         })
     }
 
+    /// The game's interface with its markers in parts (`math::markers_at`), on the software card:
+    /// what is written about a marker is taken out of the rows shown over the world and goes to a
+    /// part of its own; with nothing written the rows are whole. `VR_UI`: a folder with pictures of
+    /// the interface (`*.rgba`, 1920 x 1080) to draw too, into `*.parts`.
+    #[test]
+    fn the_markers_are_drawn_in_parts() {
+        const W: usize = 1920;
+        const H: usize = 1080;
+        let card = crate::math::card_part(crate::math::UI_SHAPE);
+        let icon = |x: usize, y: usize| (300..340).contains(&x) && (500..540).contains(&y);
+        // A second icon where the writing goes when there is any.
+        let hid = |x: usize, y: usize| (1200..1240).contains(&x) && (500..580).contains(&y);
+        let boxed = |x: usize, y: usize| (1030..1566).contains(&x) && (400..680).contains(&y);
+        let made = |written: bool| -> Vec<u8> {
+            (0..W * H)
+                .flat_map(|i| {
+                    let (x, y) = (i % W, i / W);
+                    if written && boxed(x, y) {
+                        [32, 32, 44, 255]
+                    } else if icon(x, y) || hid(x, y) {
+                        [200, 100, 50, 255]
+                    } else {
+                        [0; 4]
+                    }
+                })
+                .collect()
+        };
+        // SAFETY: Direct3D 12 calls on objects made here.
+        unsafe {
+            LoadLibraryW(w!("d3d12.dll")).unwrap();
+            let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory4 =
+                windows::Win32::Graphics::Dxgi::CreateDXGIFactory1().unwrap();
+            let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter =
+                factory.EnumWarpAdapter().unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(
+                &adapter,
+                windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0,
+                &mut device,
+            )
+            .unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .unwrap();
+            let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+            let mut renderer = Renderer::new(&device).unwrap();
+            let target = |w: u32, h: u32| {
+                committed(
+                    &device,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &tex_desc(w, h, rgba, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )
+            };
+            let room = crate::math::markers_room(H as u32);
+            let (both, panel) = (target(64, 36), target(W as u32, H as u32 + room));
+            renderer
+                .set_targets(&[both.as_raw()], rgba, 64, 36)
+                .unwrap();
+            renderer
+                .set_ui_targets(&[panel.as_raw()], rgba, W as u32, H as u32, room)
+                .unwrap();
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let mut value = 0;
+            let mut view = None;
+            let mut draw = |data: &[u8], markers: bool, view| -> Vec<u8> {
+                let tex = upload(&device, &queue, W as u32, H as u32, rgba, data);
+                let frame = Frame {
+                    tex: tex.clone(),
+                    slot: 0,
+                    fence_value: 0,
+                    serial: 1,
+                    width: W as u32,
+                    height: H as u32,
+                    format: rgba,
+                    head_driven: true,
+                    pose_seq: 0,
+                    ui: Some(crate::capture::Ui {
+                        tex,
+                        width: W as u32,
+                        height: H as u32,
+                        format: rgba,
+                        shape: crate::math::UI_SHAPE,
+                    }),
+                    fov_deg: 99.0,
+                    depth: None,
+                    eye: 0,
+                    stamp: 0,
+                    cam: None,
+                    aspect: 1.411,
+                };
+                let look = UiLook {
+                    alpha: 0,
+                    brightness: 1.0,
+                    hide_center: 0.0,
+                    markers,
+                    view,
+                };
+                value += 1;
+                assert!(renderer.ready());
+                renderer
+                    .draw(0, &frame, Some((0, look)), &fence, value)
+                    .unwrap();
+                assert!(renderer.wait_idle(20_000));
+                download(&device, &queue, &panel, D3D12_RESOURCE_STATE_RENDER_TARGET)
+            };
+            let [all, alone, over_radar] =
+                crate::math::markers_at(W as u32, H as u32, crate::math::UI_SHAPE);
+            let top = crate::math::markers_rows(crate::math::UI_SHAPE)[0] * H as f32;
+            // A pixel of the interface, in the rows over the world and in the part alone.
+            let over = |p: &[u8], x: usize, y: usize| {
+                let i = ((all[1] as usize + y - top.round() as usize) * W + x) * 4;
+                [p[i], p[i + 1], p[i + 2], p[i + 3]]
+            };
+            let by = |p: &[u8], x: usize, y: usize| {
+                let (cx, cy) = (card[0] * W as f32, card[1] * H as f32);
+                let y = alone[1] as usize + y - cy.round() as usize;
+                let i = (y * W + x - cx.round() as usize) * 4;
+                [p[i], p[i + 1], p[i + 2], p[i + 3]]
+            };
+            let orange = [200, 100, 50, 255];
+            let with = draw(&made(true), true, view);
+            assert_eq!(over(&with, 320, 520), orange);
+            assert_eq!(over(&with, 1220, 520), [0; 4]);
+            assert_eq!(over(&with, 1300, 600), [0; 4]);
+            assert_eq!(by(&with, 1300, 600), [32, 32, 44, 255]);
+            assert_eq!(by(&with, 1300, 700), [0; 4]);
+            assert_eq!(with[..W * H * 4], made(true)[..]);
+            let without = draw(&made(false), true, view);
+            assert_eq!(over(&without, 320, 520), orange);
+            assert_eq!(over(&without, 1220, 520), orange);
+            assert_eq!(by(&without, 1220, 520), [0; 4]);
+            // Closed: the interface alone, nothing left below.
+            let closed = draw(&made(true), false, view);
+            assert_eq!(closed[..W * H * 4], made(true)[..]);
+            assert!(closed[W * H * 4..].iter().all(|b| *b == 0));
+
+            // (0.5.95) With the camera known, the icon the writing covers is shown where it was
+            // seen before, also with the head turned; not once the player has gone far, and
+            // nothing is left of it when it goes away with nothing written.
+            let tan = (1.652f32, 1.171f32);
+            let camera = |yaw: f32, x: f32| {
+                let (s, c) = yaw.to_radians().sin_cos();
+                let cam = crate::cam::Cam {
+                    eye: 0,
+                    fov_deg: 99.0,
+                    near: 0.05,
+                    far: 1000.0,
+                    pose_seq: 0,
+                    m: [
+                        c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 6.0, 7.0, 1.0,
+                    ],
+                    aspect: 1.411,
+                };
+                Some((cam, tan))
+            };
+            let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6);
+            view = camera(0.0, 0.0);
+            draw(&made(false), true, view);
+            let kept = draw(&made(true), true, view);
+            assert!(close(over(&kept, 1220, 520), orange));
+            // (0.5.97) Whole, also when it was only seen there.
+            assert!(close(over(&kept, 1220, 570), orange));
+            assert_eq!(over(&kept, 1300, 600), [0; 4]);
+            assert_eq!(by(&kept, 1300, 600), [32, 32, 44, 255]);
+            // Turned 5 degrees to the right (yaw clockwise from north): it is that much further left.
+            let kept = draw(&made(true), true, camera(5.0, 0.5));
+            let t = (1220.0 / 960.0 - 1.0) * tan.0;
+            let x = ((t.atan() - 5f32.to_radians()).tan() / tan.0 + 1.0) * 960.0;
+            assert!(x > 1040.0 && close(over(&kept, x as usize, 520), orange));
+            assert_eq!(over(&kept, 1220, 520), [0; 4]);
+            let far = draw(&made(true), true, camera(0.0, 20.0));
+            assert_eq!(over(&far, 1220, 520), [0; 4]);
+            draw(&made(false), true, view);
+            draw(&vec![0; W * H * 4], true, view);
+            let gone = draw(&made(true), true, view);
+            assert_eq!(over(&gone, 1220, 520), [0; 4]);
+            // What can be done with it, written a moment before its box: not remembered, at any
+            // height it goes down through.
+            for top in (556..700).step_by(9) {
+                let mut p = vec![0; W * H * 4];
+                for y in top..top + 27 {
+                    for x in (1053..1083).chain(1092..1240) {
+                        p[(y * W + x) * 4..][..4].copy_from_slice(&[120; 4]);
+                    }
+                }
+                draw(&p, true, view);
+                let after = draw(&made(true), true, view);
+                assert_eq!(over(&after, 1200, top + 12), [0; 4], "{top}");
+            }
+
+            // An icon at the radar's top edge: whole on the panel. Without the radar, in the world.
+            let radar = |there: bool| {
+                let mut p = made(false);
+                for y in 795..990 {
+                    for x in (32..450).filter(|_| there || y < 830) {
+                        let edge = (200..240).contains(&x) && y < 830;
+                        if there || edge {
+                            let c = if edge {
+                                [200, 100, 50, 255]
+                            } else {
+                                [90, 110, 90, 255]
+                            };
+                            p[(y * W + x) * 4..][..4].copy_from_slice(&c);
+                        }
+                    }
+                }
+                p
+            };
+            let part = |p: &[u8], x: usize, y: usize| {
+                let from = (0.75 - crate::math::RADAR_OVER) * H as f32;
+                let y = over_radar[1] as usize + y - from.round() as usize;
+                let i = (y * W + over_radar[0] as usize + x) * 4;
+                [p[i], p[i + 1], p[i + 2], p[i + 3]]
+            };
+            let there = draw(&radar(true), true, view);
+            assert_eq!(over(&there, 220, 800), [0; 4]);
+            assert_eq!(part(&there, 220, 800), orange);
+            assert_eq!(part(&there, 100, 780), [0; 4]);
+            let not = draw(&radar(false), true, view);
+            assert_eq!(over(&not, 220, 800), orange);
+            assert_eq!(part(&not, 220, 800), [0; 4]);
+
+            for e in std::env::var("VR_UI")
+                .into_iter()
+                .flat_map(|d| std::fs::read_dir(d).unwrap())
+            {
+                let path = e.unwrap().path();
+                if path.extension().is_some_and(|x| x == "rgba") {
+                    let data = std::fs::read(&path).unwrap();
+                    std::fs::write(path.with_extension("parts"), draw(&data, true, None)).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn stereo_offline() {
@@ -1908,6 +2463,7 @@ pub(crate) mod tests {
             pure: false,
             aim: 0.0,
             afw_baseline: 0.0,
+            blurred: false,
         };
         // Alternate eyes: VR_EYE (1 left, 2 right) the eye the dump was drawn for, and
         // VR_DUMP_OTHER a dump of the picture before it (drawn for the other eye).

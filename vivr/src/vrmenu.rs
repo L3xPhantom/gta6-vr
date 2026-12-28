@@ -269,6 +269,8 @@ static CONTROLS: &[Item] = &[
         def: 0.0,
         desc: "Right stick: the game's smooth turn, or snap turns of this many degrees (on foot, with the headset).",
     },
+    flag("Look back", "look_back", M, true,
+        "Right stick pulled back: on foot you turn round, and in a vehicle you see what is behind while you hold it."),
     flag("Each gun its own", "gun_rumble", M, true,
         "Every kind of gun shakes the controllers its own way, and only the hands that hold it."),
     flag("Steer by hand", "wheel_hand", H, true,
@@ -1150,6 +1152,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "scope" => b(crate::scope::on()),
         "scope_zoom" => crate::scope::zoom(),
         "wheel_3d" => b(crate::wheel::on()),
+        "look_back" => b(crate::lookback::on()),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
         "bike_lean" => b(crate::ride::lean_on()),
@@ -1225,6 +1228,8 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         crate::scope::set_on(on);
     } else if item.key == "wheel_3d" {
         crate::wheel::set_on(on);
+    } else if item.key == "look_back" {
+        crate::lookback::set_on(on);
     } else if item.key == "virtual_stock" {
         crate::stock::set_level(v);
     } else if item.key == "scope_zoom" {

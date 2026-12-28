@@ -304,9 +304,250 @@ pub(crate) fn part_in(part: [f32; 4], shape: f32) -> [f32; 4] {
     }
 }
 
+/// (0.5.86) The markers in the world. The rows of the 16:9 interface above and below them (the bars
+/// and the compass; the radar and the buttons) stay on the panel, to be read.
+const MARKERS_TOP: f32 = 0.13;
+const MARKERS_BOTTOM: f32 = 0.75;
+/// Where the game writes about the marker looked at: a box always centred up and down, and what can
+/// be done with it below (left, top, right, bottom of the 16:9 interface).
+const CARD: [f32; 4] = [0.533, 0.33, 0.820, 0.75];
+/// (0.5.95) The radar is at the left of the rows below; an icon at its top edge sticks out into the
+/// rows of the markers, by up to `RADAR_OVER` of the 16:9 interface's height.
+pub(crate) const RADAR_WIDE: f32 = 0.26;
+pub(crate) const RADAR_OVER: f32 = 0.045;
+/// How much larger than on the panel that is shown.
+const CARD_LARGER: f32 = 1.25;
+/// How far away the markers are shown (m): far enough to be single over what they mark.
+const MARKERS_FAR: f32 = 50.0;
+/// Empty rows between the parts of the panel's picture.
+const PARTS_GAP: u32 = 4;
+
+/// The rows with the markers in an interface of the height over width `shape`: from, to.
+pub(crate) fn markers_rows(shape: f32) -> [f32; 2] {
+    [
+        part_in([0.0, 0.0, 1.0, MARKERS_TOP], shape)[3],
+        part_in([0.0, MARKERS_BOTTOM, 1.0, 1.0], shape)[1],
+    ]
+}
+
+/// What the game writes about a marker, in an interface of that shape.
+pub(crate) fn card_part(shape: f32) -> [f32; 4] {
+    let k = if shape.is_finite() && shape > UI_SHAPE {
+        UI_SHAPE / shape
+    } else {
+        1.0
+    };
+    let [left, top, right, bottom] = CARD;
+    [left, 0.5 + (top - 0.5) * k, right, 0.5 + (bottom - 0.5) * k]
+}
+
+/// What sticks out over the radar's top, in an interface of that shape.
+pub(crate) fn radar_top(shape: f32) -> [f32; 4] {
+    let k = if shape.is_finite() && shape > UI_SHAPE {
+        UI_SHAPE / shape
+    } else {
+        1.0
+    };
+    let bottom = markers_rows(shape)[1];
+    [0.0, bottom - RADAR_OVER * k, RADAR_WIDE, bottom]
+}
+
+/// The rows the panel's images have below the interface's own `height`, for the markers without
+/// what is written, and that alone.
+pub(crate) fn markers_room(height: u32) -> u32 {
+    height + (height as f32 * (CARD[3] - CARD[1])).ceil() as u32 + 2 * PARTS_GAP + 2
+}
+
+/// Where those two, and `radar_top`, are in the panel's images (pixels: left, top, width, height), for an interface
+/// drawn `width` x `height` of the shape `shape`.
+pub(crate) fn markers_at(width: u32, height: u32, shape: f32) -> [[i32; 4]; 3] {
+    let [top, bottom] = markers_rows(shape);
+    let (_, all) = part_of(width, height, [0.0, top, 1.0, bottom]);
+    let (_, card) = part_of(width, height, card_part(shape));
+    let (_, radar) = part_of(width, height, radar_top(shape));
+    let y = (height + PARTS_GAP) as i32;
+    let below = y + all[1] + PARTS_GAP as i32;
+    [
+        [0, y, all[0], all[1]],
+        [0, below, card[0], card[1]],
+        [card[0] + PARTS_GAP as i32, below, radar[0], radar[1]],
+    ]
+}
+
+/// A flat piece `part` of a picture that covers `size` (width and height, m, or tangents times a
+/// distance) with its middle at `pose`: its own middle and size.
+pub(crate) fn piece(pose: Pose, size: [f32; 2], part: [f32; 4]) -> (Pose, [f32; 2]) {
+    let [left, top, right, bottom] = part;
+    let o = rotate(
+        pose.q,
+        [
+            ((left + right) * 0.5 - 0.5) * size[0],
+            (0.5 - (top + bottom) * 0.5) * size[1],
+            0.0,
+        ],
+    );
+    (
+        Pose {
+            q: pose.q,
+            p: [pose.p[0] + o[0], pose.p[1] + o[1], pose.p[2] + o[2]],
+        },
+        [(right - left) * size[0], (bottom - top) * size[1]],
+    )
+}
+
+/// The markers over their places, and what is written about one beside the middle: middle and size
+/// of each. `head`: the pose the game drew them with, for a view of the tangents `tan` to a side and
+/// up. The panel is `panel` tangents wide.
+pub(crate) fn markers_places(
+    head: Pose,
+    tan: (f32, f32),
+    shape: f32,
+    panel: f32,
+) -> [(Pose, [f32; 2]); 2] {
+    let ahead = rotate(head.q, [0.0, 0.0, -MARKERS_FAR]);
+    let middle = Pose {
+        q: head.q,
+        p: [
+            head.p[0] + ahead[0],
+            head.p[1] + ahead[1],
+            head.p[2] + ahead[2],
+        ],
+    };
+    let size = [2.0 * tan.0 * MARKERS_FAR, 2.0 * tan.1 * MARKERS_FAR];
+    let [top, bottom] = markers_rows(shape);
+    // As large as on the panel and a little more, never larger than over the whole view; it stays
+    // where it begins, and centred up and down on the middle.
+    let small = (panel * CARD_LARGER / (2.0 * tan.0).max(0.1)).min(1.0);
+    let card = card_part(shape);
+    let wide = [size[0] * small, size[0] * small * shape];
+    let (mut at, card_size) = piece(middle, wide, card);
+    let back = rotate(head.q, [(card[0] - 0.5) * (size[0] - wide[0]), 0.0, 0.0]);
+    at.p = [at.p[0] + back[0], at.p[1] + back[1], at.p[2] + back[2]];
+    [
+        piece(middle, size, [0.0, top, 1.0, bottom]),
+        (at, card_size),
+    ]
+}
+
+/// Whether the markers are open, from the mod's word (`told`: the picture is kept as with the weapon
+/// wheel) and the direction pad (`held`: down). A touch only shows the radar, so only once it was
+/// held for a moment, whenever the mod says it; and for a moment more after either ends, while they
+/// fade: not on the small panel meanwhile (0.5.95).
+#[derive(Default)]
+pub(crate) struct Markers {
+    open: bool,
+    /// Since when it is held; and, open, since when it is no longer told and held.
+    held: Option<std::time::Instant>,
+    ended: Option<std::time::Instant>,
+}
+
+const MARKERS_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long the game takes to fade them away.
+const MARKERS_FADE: std::time::Duration = std::time::Duration::from_millis(350);
+
+impl Markers {
+    pub(crate) fn step(&mut self, told: bool, held: bool, now: std::time::Instant) -> bool {
+        let since = |t: std::time::Instant| now.duration_since(t);
+        if !held {
+            self.held = None;
+        }
+        let long = held && since(*self.held.get_or_insert(now)) >= MARKERS_AFTER;
+        if told && held {
+            self.ended = None;
+            self.open |= long;
+        } else if self.open && since(*self.ended.get_or_insert(now)) >= MARKERS_FADE {
+            self.open = false;
+            self.ended = None;
+        }
+        self.open
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_markers_open_when_held_and_close_when_told() {
+        let t = std::time::Instant::now();
+        let at = |ms| t + std::time::Duration::from_millis(ms);
+        let mut m = Markers::default();
+        // A touch: the radar only.
+        assert!(!m.step(false, true, at(0)) && !m.step(true, true, at(150)));
+        assert!(!m.step(true, false, at(160)) && !m.step(true, true, at(300)));
+        assert!(!m.step(true, false, at(400)));
+        // Held: as soon as the mod says it, when that is later.
+        assert!(!m.step(false, true, at(500)) && !m.step(false, true, at(750)));
+        assert!(m.step(true, true, at(760)));
+        // Let go: a moment more, while they fade, also when the mod says it first.
+        assert!(m.step(true, false, at(900)) && m.step(false, false, at(970)));
+        assert!(m.step(false, false, at(1240)) && !m.step(false, false, at(1260)));
+        // The weapon wheel right after them is not them.
+        assert!(!m.step(true, false, at(1270)) && !m.step(true, false, at(1500)));
+    }
+
+    #[test]
+    fn the_markers_are_over_their_places() {
+        // Photos of the game, simulated headset (tangents 1.652 and 1.171): with the head turned,
+        // the icon of one place goes over the interface as these numbers (of its half) say.
+        let (tan, place) = ((1.652f32, 1.171f32), 181.1f32);
+        for (yaw, icon) in [(130.0f32, -0.748f32), (150.0, -0.365), (170.0, -0.119)] {
+            let head = Pose {
+                q: from_yaw(yaw.to_radians()),
+                p: [0.1, 1.6, -0.2],
+            };
+            let [(at, size), _] = markers_places(head, tan, UI_SHAPE, 1.027);
+            let [top, bottom] = markers_rows(UI_SHAPE);
+            let o = rotate(
+                at.q,
+                [
+                    icon * 0.5 * size[0],
+                    ((top + bottom) * 0.5 - 0.5) / (bottom - top) * size[1],
+                    0.0,
+                ],
+            );
+            let d = [0, 1, 2].map(|i| at.p[i] + o[i] - head.p[i]);
+            // Seen from the head: at the place's own direction, level.
+            let seen = (-d[0]).atan2(-d[2]).to_degrees().rem_euclid(360.0);
+            assert!((seen - place).abs() < 0.3, "{yaw}: {seen}");
+            assert!(d[1].abs() < 0.05, "{yaw}: {}", d[1]);
+        }
+    }
+
+    #[test]
+    fn what_is_written_stays_near_the_middle() {
+        let tan = (1.652, 1.171);
+        for shape in [UI_SHAPE, 2.0 / 3.0] {
+            let [_, (at, size)] = markers_places(Pose::IDENTITY, tan, shape, 1.027);
+            let side = |x: f32| (x / MARKERS_FAR).atan().to_degrees();
+            let (from, to) = (side(at.p[0] - size[0] * 0.5), side(at.p[0] + size[0] * 0.5));
+            assert!(
+                (5.5..7.0).contains(&from) && (24.0..28.0).contains(&to),
+                "{from} {to}"
+            );
+            // Its box is centred on the middle, and its pixels are square.
+            let card = card_part(shape);
+            let up = at.p[1] + size[1] * 0.5;
+            assert!((up - size[1] * (0.5 - card[1]) / (card[3] - card[1])).abs() < 0.01);
+            let k = (card[2] - card[0]) / ((card[3] - card[1]) * shape);
+            assert!((size[0] / size[1] - k).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_markers_parts_have_room() {
+        for (w, h, shape) in [
+            (1920, 1080, UI_SHAPE),
+            (1920, 1280, 2.0 / 3.0),
+            (640, 268, 0.4188),
+        ] {
+            let [all, card, radar] = markers_at(w, h, shape);
+            assert!(radar[0] > card[2] && radar[0] + radar[2] <= w as i32 && radar[3] <= card[3]);
+            assert!(all[1] > h as i32 && card[1] > all[1] + all[3]);
+            assert!(card[1] + card[3] <= (h + markers_room(h)) as i32);
+            assert!(all[2] == w as i32 && card[2] < all[2]);
+        }
+    }
 
     #[test]
     fn the_wrist_parts_stay_by_their_edge() {
