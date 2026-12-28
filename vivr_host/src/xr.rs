@@ -1933,6 +1933,9 @@ impl<'a> Session<'a> {
             } else {
                 0.0
             },
+            blurred: self
+                .mapper
+                .map_blurs(self.started.elapsed().as_millis() as u64),
         }
     }
 

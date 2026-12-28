@@ -269,6 +269,9 @@ const WHEEL_MS: u64 = 250;
 /// And this long at the belt with a gun in the other hand: it may be closing on a magazine.
 const WHEEL_BELT_MS: u64 = 800;
 
+/// The game's markers blur the picture, and for this long after they were let go too.
+const MAP_FADE_MS: u64 = 700;
+
 /// What is remembered from one moment to the next.
 #[derive(Default)]
 pub struct Mapper {
@@ -294,6 +297,8 @@ pub struct Mapper {
     rt_was: bool,
     /// The R3 press of a short press lasts until then.
     pulse_until: u64,
+    /// (0.5.99) The game's markers were asked for: its picture may be blurred until then.
+    map_until: u64,
 }
 
 impl Mapper {
@@ -379,6 +384,9 @@ impl Mapper {
         if self.pick && self.dpad == DPAD_DOWN {
             buttons |= RIGHT_THUMB;
         }
+        if self.map_held() {
+            self.map_until = now_ms + MAP_FADE_MS;
+        }
 
         Pad {
             buttons,
@@ -411,6 +419,12 @@ impl Mapper {
     /// (0.5.82) Down is held on the direction pad: the radar, or held on, the markers in the world.
     pub fn map_held(&self) -> bool {
         self.dpad == DPAD_DOWN
+    }
+
+    /// (0.5.99) The markers are in the world, or were a moment ago: the game blurs what it draws
+    /// behind them, the gun past its own edge too.
+    pub fn map_blurs(&self, now_ms: u64) -> bool {
+        now_ms < self.map_until
     }
 }
 
@@ -550,8 +564,12 @@ mod tests {
         assert!(!m.map_held());
         assert_eq!(m.map(&hold(0.0, -1.0), 25, DEAD).buttons, DPAD_DOWN);
         assert!(m.map_held());
+        assert!(m.map_blurs(25));
         assert_eq!(m.map(&hold(-1.0, 0.0), 30, DEAD).buttons, DPAD_LEFT);
         assert!(!m.map_held());
+        // The blur takes a moment to go.
+        assert!(m.map_blurs(30));
+        assert!(!m.map_blurs(25 + MAP_FADE_MS));
         // Let go of the press with the stick still tilted: no R3, and the view waits for the middle.
         let up = |x: f32| Touch {
             right_stick: [x, 0.0],
