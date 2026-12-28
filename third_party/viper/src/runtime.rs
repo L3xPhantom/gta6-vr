@@ -365,6 +365,9 @@ fn init(register: fn(&mut Mod), name: &str, version: &str) -> Phase {
     // One of several mods: each logs to its own file, `mods\<name>.log`.
     let (index, count) = link::slot();
     let log_path = if count > 1 {
+        // `log::init` can't create the file without its folder, and there is none when the mods are
+        // loaded from elsewhere (`LARP_MODS_DIR`). If this fails there is just no log, as before.
+        sys::create_dir(&sys::WidePath::join(&[&dir], "mods"));
         sys::WidePath::join(&[&dir], &alloc::format!("mods\\{name}.log"))
     } else {
         sys::WidePath::join(&[&dir], LOG_FILE)

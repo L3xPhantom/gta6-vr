@@ -10,5 +10,7 @@ LICENSE). The game mods build against it through a path dependency. Changed:
 
 - `src/runtime.rs`: `set_home_stale_ms`, how long the home thread may stay away before another
   takes its place (as before, 500 ms, unless the mod sets it).
+- `src/runtime.rs`: with several mods loaded, the `mods` folder next to the game is created before
+  `mods\<name>.log` is opened; without the folder there was no log at all.
 
 Only `menu/menu.gfx` and its font licence (`menu/DejaVu-LICENSE`) are copied from `menu/`.
