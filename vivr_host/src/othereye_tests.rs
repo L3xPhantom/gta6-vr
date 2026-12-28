@@ -8,7 +8,8 @@ fn the_constants_are_laid_out_as_in_the_shader() {
     assert_eq!(std::mem::offset_of!(Constants, extent), 96);
     assert_eq!(std::mem::offset_of!(Constants, bar), 108);
     assert_eq!(std::mem::offset_of!(Constants, full), 112);
-    assert_eq!(size_of::<Constants>(), 128);
+    assert_eq!(std::mem::offset_of!(Constants, kept_camera), 128);
+    assert_eq!(size_of::<Constants>(), 176);
 }
 
 /// The passes on a Direct3D 12 device (Windows' own software one will do): a wall and, close to
@@ -53,7 +54,15 @@ fn the_made_eye_sees_what_it_should() {
         c.eye = eye;
         c
     };
-    let board = |k: usize| [0.008 * k as f64, 0.0, 0.004 * k as f64];
+    // (Where the board was at time 0: a hand can go far between two pictures.)
+    let first = std::cell::Cell::new([0.0; 3]);
+    let board = |k: usize| {
+        if k == 0 {
+            first.get()
+        } else {
+            [0.008, 0.0, 0.004]
+        }
+    };
     let tan = (99f64.to_radians() * 0.5).tan();
     // What is seen at a place of the picture (0 to 1): the point, and whether it is the board's.
     let hit = |k: usize, c: &Cam, at: [f64; 2]| -> ([f64; 3], bool) {
@@ -199,6 +208,8 @@ fn the_made_eye_sees_what_it_should() {
                 aspect: 0.0,
             }
         };
+        // (One for all: the shaders take seconds. `rest` leaves nothing of the one before.)
+        let own = std::cell::RefCell::new(OtherEye::now(&device));
         // Both ways: the left eye's frame for the right eye, and the right one's for the left.
         for eye in [1u32, 2] {
             let (now, then, want) = (eye_at(1, eye), eye_at(0, 3 - eye), eye_at(1, 3 - eye));
@@ -206,9 +217,19 @@ fn the_made_eye_sees_what_it_should() {
             let old = frame(0, &then, None, 7);
             let older = frame(0, &then, None, 5);
             let truth = picture(1, &want);
-            let judge = |fresh: &Frame, old: Option<&Frame>| {
+            // (`before`: a frame and a last picture made one from the other earlier.)
+            let judge_after = |before: Option<(&Frame, &Frame)>,
+                               fresh: &Frame,
+                               old: Option<&Frame>| {
                 let ours = fresh.depth.as_ref().unwrap().jitter[0] == JITTER[1][0] as f32;
-                let mut own = OtherEye::now(&device);
+                let mut own = own.borrow_mut();
+                own.rest();
+                if let Some((fresh, old)) = before {
+                    run(&device, &queue, |list| {
+                        own.record(&device, list, fresh, Some(old), 0.0, IPD as f32)
+                            .expect("a picture");
+                    });
+                }
                 let mut made = None;
                 run(&device, &queue, |list| {
                     made = own.record(&device, list, fresh, old, 0.0, IPD as f32);
@@ -258,12 +279,13 @@ fn the_made_eye_sees_what_it_should() {
                 println!("eye {eye}: {wrong} of {} wrong; hidden wall {hidden}, {hidden_wrong} of it wrong; {ghosts} repeated; the bar's side {side}, {side_wrong} of it wrong", W * H);
                 assert!(side > 200, "the bar's side is too small");
                 // (It is ten pixels wide here, half of them edges.)
-                if ours && old.is_some_and(|o| o.stamp == 7) {
+                if ours && first.get() == [0.0; 3] && old.is_some_and(|o| o.stamp == 7) {
                     assert!(side_wrong * 5 < side * 2, "{side_wrong} of {side}");
                 }
                 assert!(hidden > 2000, "the scene hides too little");
                 (wrong, hidden, hidden_wrong, ghosts)
             };
+            let judge = |fresh: &Frame, old: Option<&Frame>| judge_after(None, fresh, old);
             let (wrong, hidden, hidden_wrong, ghosts) = judge(&fresh, Some(&old));
             assert_eq!(ghosts, 0);
             assert!(wrong * 100 < W * H, "{wrong} pixels wrong");
@@ -287,6 +309,33 @@ fn the_made_eye_sees_what_it_should() {
             assert!(hidden_wrong * 10 < hidden, "{hidden_wrong} of {hidden}");
             // None: something plausible, and no piece of the board.
             assert_eq!(judge(&fresh, None).3, 0);
+            // The board and the bar went far since the last picture, as a hand does in a hitch: no
+            // second one where they were. (By the way of the edge alone: 1028 and 912 pixels of one.)
+            // What the hand covered then and uncovers now is in neither picture; if this eye had seen
+            // it before the hand came, it is kept from then.
+            first.set([-0.5, 0.0, 0.5]);
+            let clear = (
+                frame(1, &now, Some(motion_of(&now, &then)), 6),
+                frame(0, &then, None, 5),
+            );
+            let (mut without, mut with) = (0, 0);
+            for place in [[-0.09, 0.0, 0.05], [0.09, 0.0, 0.05]] {
+                first.set(place);
+                let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
+                let old = frame(0, &then, None, 7);
+                let (_, _, hidden_wrong, ghosts) = judge(&fresh, Some(&old));
+                assert!(ghosts < 60, "{ghosts} repeated, from {place:?}");
+                without += hidden_wrong;
+                let (_, _, hidden_wrong, ghosts) =
+                    judge_after(Some((&clear.0, &clear.1)), &fresh, Some(&old));
+                assert!(ghosts < 60, "{ghosts} repeated, from {place:?}");
+                with += hidden_wrong;
+            }
+            assert!(
+                with * 5 < without * 4,
+                "{with} wrong with it, {without} without"
+            );
+            first.set([0.0; 3]);
         }
     }
 }
