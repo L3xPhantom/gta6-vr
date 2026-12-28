@@ -1935,7 +1935,8 @@ impl<'a> Session<'a> {
             },
             blurred: self
                 .mapper
-                .map_blurs(self.started.elapsed().as_millis() as u64),
+                .scene_blurs(self.started.elapsed().as_millis() as u64)
+                || pad::weapon_wheel(),
         }
     }
 

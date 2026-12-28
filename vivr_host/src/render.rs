@@ -422,7 +422,7 @@ pub(crate) struct Stereo {
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
     /// metres (0: off).
     pub afw_baseline: f32,
-    /// (0.5.99) The game blurs its picture now (its markers in the world): what is near runs out
+    /// (0.5.99) The game blurs its picture now (its markers, its weapon wheel): what is near runs out
     /// past the edge its depth gives, which `own_other_eye` cuts along.
     pub blurred: bool,
 }
@@ -1360,8 +1360,11 @@ impl Renderer {
             return None;
         }
         let mut warped = None;
-        // (0.5.99) In a blurred picture the plugin goes first, and ours only without it.
-        let plugin_first = cfg.own_other_eye && cfg.puredark && stereo.blurred;
+        // (0.5.99) In a blurred picture the plugin goes first, and ours only without it. (0.5.101) It
+        // makes the first one too: it stands still for 0.7 s when it starts, seen in the middle of a
+        // game otherwise.
+        let plugin_first =
+            cfg.own_other_eye && cfg.puredark && (stereo.blurred || !self.afw.at_work());
         if plugin_first {
             warped = self.afw.record(
                 &self.device,
@@ -1385,10 +1388,7 @@ impl Renderer {
             );
             own_made = warped.is_some();
         }
-        // (While our shaders are made, the plugin goes on if it was at work, but is not started for
-        // that second.)
-        let not_yet = cfg.own_other_eye && self.own.waits() && !self.afw.at_work();
-        if warped.is_none() && cfg.puredark && !not_yet && !plugin_first {
+        if warped.is_none() && cfg.puredark && !plugin_first {
             warped = self.afw.record(
                 &self.device,
                 &self.queue,
