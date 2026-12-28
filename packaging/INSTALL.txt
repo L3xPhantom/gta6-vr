@@ -1,7 +1,7 @@
 GTA VI VR - install
 ===================
 
-EXPERIMENTAL.
+ALPHA VERSION.
 
 You need:
 - GTA VI build 1.0.2.1, legally dumped by you, already working on larp (or VODKA, a larp fork).
