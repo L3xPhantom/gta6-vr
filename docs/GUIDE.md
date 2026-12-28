@@ -74,7 +74,7 @@ screen by itself, and returns to VR afterwards.
 | Controller | In the game |
 |------------|-------------|
 | Left stick | Walk (towards where you look; side and back step without turning) |
-| Right stick | Turn (smooth, or snap turn if you set it in the menu) |
+| Right stick | Turn (smooth, or snap turn if you set it in the menu). Pulled back: turn round (menu > Controllers > "Look back") |
 | Right trigger | Shoot (RT) |
 | Left trigger | Aim (LT) |
 | A, X, Y | The pad's A, X, Y |
@@ -182,21 +182,38 @@ menu > Controllers > "Weapon wheel in 3D".
   by the window or raised to aim. While that hand is on the wheel its trigger does not shoot. To have the left grip only for
   the pistol: menu > Controllers > "Both hands on wheel". On motorbikes and boats only the right hand steers.
 - With a hand on the wheel the stick is for the pedals; it steers only if you push it well to a side.
+- **Look back:** hold the right stick back to see what is behind you; let go to look ahead again. Not while
+  the left grip is closed on the pistol: that stick drives then.
 - **Motorbikes:** lean your body back to lift the front wheel.
+
+The other buttons, in any vehicle on land or water:
+
+| Button | What it does |
+|--------|--------------|
+| Y | Get out |
+| A | Handbrake, as the right trigger |
+| B | Headlights; held, duck |
+| X | Hit; in a car, throws the door open |
+| Left stick click | Horn, or nitrous if it has it |
+| Right stick pressed in and tilted left or right | Indicators |
+| The same, held left | Vehicle menu |
+| The same, held right | Partner menu |
+| Right stick pressed in and tilted down | A touch: the radar. Held: the markers |
 
 ### In the air
 
 <img src="guide/aircraft.svg" alt="What the Quest controllers do in a plane or a helicopter" width="900">
 
 - **Planes and helicopters:** the right trigger gives power, the left one takes it away. The left stick
-  flies, X and B turn.
+  flies, X and B turn. Click the left stick for the landing gear, and hold the right one back to look behind.
 - **Shooting:** only from armed ones. They start with no weapon chosen: press the right stick in, close the
   left grip, point at a weapon with the right stick and let go. The right grip shoots.
 
 <img src="guide/parachute.svg" alt="What the Quest controllers do with the parachute" width="900">
 
 - **Parachute:** A opens it while you fall. Each trigger is the brake of its side, and the view turns
-  with you (menu > Game > "Turn with the chute").
+  with you (menu > Game > "Turn with the chute"). To shoot, hold the left trigger and close the right grip:
+  one bullet each time.
 
 ### Ladders
 
@@ -254,7 +271,7 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Recenter | Where you look becomes "ahead" (as Numpad5) |
 | Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
-| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
+| Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), look back, steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
 | Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
 | Weapons | Two-handed weapons, virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, long gun on the back |
@@ -272,9 +289,8 @@ hand only for things the menu doesn't have (each line is explained in the file):
 
 ## Known problems
 
-- Tall ladders, revolvers and flash grenades are untested.
-- Everything new since 0.9.175 has only been tried with a simulated headset. Shooting with
-  the parachute open has not been tried.
+- Flash grenades are untested.
+- Everything new since 0.9.175 has only been tried with a simulated headset.
 - The round of the Boomer launcher can't be seen in the hand while reloading.
 - Looking straight down while crouched, a corner of the sleeve can still be cut.
 - The game sometimes closes about 5 seconds after starting. It also happens without any mod: start it

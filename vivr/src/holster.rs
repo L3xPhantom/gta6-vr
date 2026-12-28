@@ -714,8 +714,76 @@ fn take_grab(now_us: u64) -> Option<Grab> {
 
 // --- The home thread -----------------------------------------------------------------------------
 
+/// (0.9.198) The weapons the game says the player has not got, though the inventory still lists them
+/// and even finds them (seen 27-12-2026: a pistol and a shotgun no longer carried kept their
+/// holsters, and drawing one left the hand empty).
+///
+/// (The table of commands gives the game's answer as likely, not as tried: hence `wrong`.)
+struct Gone {
+    hashes: [u32; 8],
+    n: usize,
+    /// It says so of the one that is in the hand, since when (us; 0: no) ...
+    doubt_since: u64,
+    /// ... and went on saying so: its word is not taken any more.
+    wrong: bool,
+}
+
+/// The game's no to the weapon in the hand is wrong after this long (us).
+const DOUBT_US: u64 = 1_000_000;
+
+impl Gone {
+    const NEW: Gone = Gone {
+        hashes: [0; 8],
+        n: 0,
+        doubt_since: 0,
+        wrong: false,
+    };
+
+    /// `all` without those `got` says no of (`None`: it cannot be asked).
+    fn sift(&mut self, all: Vec<u32>, mut got: impl FnMut(u32) -> Option<bool>) -> Vec<u32> {
+        self.n = 0;
+        if self.wrong {
+            return all;
+        }
+        all.into_iter()
+            .filter(|h| {
+                let gone = got(*h) == Some(false) && self.n < self.hashes.len();
+                if gone {
+                    self.hashes[self.n] = *h;
+                    self.n += 1;
+                }
+                !gone
+            })
+            .collect()
+    }
+
+    /// The weapon in the hand now, if it is one of them: asked again, as it may just have been
+    /// picked up. `Some(true)`: it has been, and the list is to be made anew; `Some(false)`: the
+    /// game goes on saying no, which is wrong.
+    fn held(&mut self, hash: u32, now_us: u64, got: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        if hash == 0 || self.wrong || !self.hashes[..self.n].contains(&hash) {
+            self.doubt_since = 0;
+            return None;
+        }
+        if got() != Some(false) {
+            self.doubt_since = 0;
+            self.n = 0;
+            return Some(true);
+        }
+        if self.doubt_since == 0 {
+            self.doubt_since = now_us.max(1);
+        }
+        self.wrong = now_us.saturating_sub(self.doubt_since) >= DOUBT_US;
+        self.wrong.then(|| {
+            self.n = 0;
+            false
+        })
+    }
+}
+
 /// What the home thread remembers.
 struct Home {
+    gone: Gone,
     slots: [u32; 5],
     /// When `FILLED` is looked at next (us).
     filled_at: u64,
@@ -725,6 +793,8 @@ struct Home {
     /// from it). Only weapons with a known group: the game's list also has items that cannot be
     /// held (0.9.73's test drew two such and the game put them away at once).
     classes: Vec<(u32, Class, String)>,
+    /// A draw the game's way still to be seen in the hand: the weapon and when it was asked.
+    drawing: Option<(u32, u64)>,
     /// A draw waiting for the hands to be empty (a swap: the old weapon is put away the game's
     /// way first, as the instant way drops it): the weapon and since when.
     pending: Option<(u32, u64)>,
@@ -751,6 +821,7 @@ struct Home {
 }
 
 static HOME: Cell<Home> = Cell::new(Home {
+    gone: Gone::NEW,
     slots: [0; 5],
     filled_at: 0,
     check: None,
@@ -758,6 +829,7 @@ static HOME: Cell<Home> = Cell::new(Home {
     classes_at: 0,
     quiet_until: 0,
     pending: None,
+    drawing: None,
     draws: 0,
     put_aways: 0,
     instant_ok: 0,
@@ -823,6 +895,62 @@ mod game {
             && (0..s.bytes.len())
                 .all(|i| unsafe { core::ptr::read((at + i) as *const u8) } == s.bytes[i]);
         same.then_some(at)
+    }
+
+    /// `HAS_PED_GOT_WEAPON(Handle ped, u32 weapon, int 0, bool false) -> bool`, the handler (RVA from
+    /// the community's table of commands, build 1.0.2.1; bytes read from the game's code: push rsi,
+    /// rdi; sub rsp, 0x38; cmp dword [rcx+0x10], 0; mov rsi, rcx; js; lea rdi, [rip+..]).
+    const HAS_GOT: viper_rt::layout::Site = viper_rt::layout::Site {
+        name: "HAS_PED_GOT_WEAPON",
+        rva: 0x04A8_81D0,
+        bytes: &[
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78,
+            0x4B, 0x48, 0x8D, 0x3D,
+        ],
+    };
+
+    /// Whether the player has got the weapon, by the game's own word (`None`: it cannot be asked).
+    ///
+    /// # Safety
+    /// `ped` is the local player's, on the home thread.
+    unsafe fn has_got(ped: usize, hash: u32) -> Option<bool> {
+        let at = site(HAS_GOT)?;
+        let mut a = viper_rt::command::Args::new();
+        a.push_slots(&engine::script_handle(ped));
+        a.u32(hash).i32(0).bool(false);
+        Some(viper_rt::command::invoke(at, &a, 1).bool())
+    }
+
+    /// (0.9.198) Has the player draw the weapon, the game's way. `true` when the game's own command
+    /// did it: VIper's draw takes the first item of that name in the inventory, and with another of
+    /// the same (one no longer carried, seen 27-12-2026) the hand stayed empty.
+    ///
+    /// # Safety
+    /// `ped` is the local player's, on the home thread.
+    unsafe fn draw(
+        me: &viper::Player<'_>,
+        ped: usize,
+        hash: u32,
+        command: bool,
+    ) -> (viper::Result<()>, bool) {
+        let copies = || engine::find_items(engine::inventory(ped), hash).len();
+        if ped == 0 || !(command || copies() > 1) {
+            return (me.select_weapon(Weapon::from_hash(hash)), false);
+        }
+        if engine::weapons_enabled(ped) == Some(false) {
+            engine::enable_weapons(ped);
+        }
+        let mut a = viper_rt::command::Args::new();
+        a.push_slots(&engine::script_handle(ped));
+        // (ped, weapon, bool, i32 slot, bool instant, bool force, i32 mode): as tried in the game.
+        a.u32(hash)
+            .bool(false)
+            .i32(0)
+            .bool(false)
+            .bool(false)
+            .i32(0);
+        viper_rt::command::call(&g::SET_CURRENT_PED_WEAPON, &a, 0);
+        (Ok(()), true)
     }
 
     #[repr(C, align(16))]
@@ -983,11 +1111,15 @@ mod game {
         } else {
             at_hand
         };
+        let hashes = h.gone.sift(hashes, |x| has_got(ped, x));
         hashes
             .into_iter()
             .filter_map(|x| class_of(h, x, now_us, g).map(|c| (x, c)))
             .collect()
     }
+
+    /// A draw the game's way has the weapon in the hand by then (us): it takes about a second.
+    const DRAW_US: u64 = 1_800_000;
 
     /// For the log: what the player carries and in which group.
     unsafe fn carried_line(h: &Home, ped: usize) -> String {
@@ -1003,6 +1135,8 @@ mod game {
                     x,
                     if engine::find_item(inv, x) == 0 {
                         " (not at hand)"
+                    } else if h.gone.hashes[..h.gone.n].contains(&x) {
+                        " (no longer carried)"
                     } else {
                         ""
                     },
@@ -1134,7 +1268,8 @@ mod game {
             h.quiet_until = now_us + 2_500_000;
             h.seen = gun;
             // The game's own way only: seated, the instant ones dropped the gun for good.
-            let r = me.select_weapon(Weapon::from_hash(gun));
+            // SAFETY: the local player's ped, on the home thread.
+            let (r, _) = unsafe { draw(&me, ped, gun, h.car_tries > 1) };
             Some(alloc::format!(
                 "vr car gun: grip: draw {} -> {r:?}",
                 name_of(h, gun)
@@ -1189,6 +1324,19 @@ mod game {
             }
             let held = me.weapon_in_hand().ok().flatten().map_or(0, |w| w.hash());
             let was = core::mem::replace(&mut h.seen, held);
+            // SAFETY: the local player's ped, on the home thread.
+            let word = h.gone.held(held, now_us, || unsafe {
+                (ped != 0).then(|| has_got(ped, held)).flatten()
+            });
+            if word.is_some() {
+                h.filled_at = 0;
+            }
+            if word == Some(false) {
+                return Some(alloc::format!(
+                    "vr holster: {} is in the hand, though the game says the player has not got it: that is not asked any more",
+                    name_of(h, held)
+                ));
+            }
             // The game began a change itself (no grab, no change of ours being checked): made
             // instant, so its animation never moves the arms.
             if INSTANT_ALL.load(Ordering::Relaxed)
@@ -1234,6 +1382,23 @@ mod game {
             if ped == 0 {
                 return None;
             }
+            // A draw that left the hand empty: once more, by the game's own command.
+            if let Some((w, at)) = h.drawing {
+                let late = now_us.saturating_sub(at) >= DRAW_US;
+                if held == w || grab.is_some() || late {
+                    h.drawing = None;
+                }
+                if held == 0 && late && grab.is_none() && flags_fresh(now_us) {
+                    // SAFETY: the local player's ped, on the home thread.
+                    let (r, _) = unsafe { draw(&me, ped, w, true) };
+                    h.seen = w;
+                    h.quiet_until = now_us + 2_500_000;
+                    return Some(alloc::format!(
+                        "vr holster: {} did not come to the hand; the game's command -> {r:?}",
+                        name_of(h, w)
+                    ));
+                }
+            }
             let Some(grab) = grab else {
                 if now_us >= h.filled_at && flags_fresh(now_us) {
                     h.filled_at = now_us + FILLED_US;
@@ -1278,7 +1443,13 @@ mod game {
                         how = ", instant (way 1)";
                         Ok(())
                     } else {
-                        me.select_weapon(Weapon::from_hash(w))
+                        h.drawing = Some((w, now_us));
+                        // SAFETY: the local player's ped, on the home thread.
+                        let (r, command) = unsafe { draw(&me, ped, w, false) };
+                        if command {
+                            how = ", the game's command (more than one in the inventory)";
+                        }
+                        r
                     };
                     (w, r)
                 }
@@ -1616,6 +1787,48 @@ mod tests {
         assert_eq!(class_of_group("SMG"), Class::Long);
         assert_eq!(class_of_group(""), Class::Long);
         assert_eq!(class_of_group("Melee"), Class::Other);
+    }
+
+    #[test]
+    fn a_weapon_the_player_no_longer_has_leaves_its_holster() {
+        // As read in the game: two pistols and a shotgun listed, one of them carried.
+        let mut gone = Gone::NEW;
+        let all = alloc::vec![0x362C_337E, 0x5875_B5DC, 0xF238_661C];
+        let got = |h: u32| Some(h == 0x362C_337E);
+        let left = gone.sift(all.clone(), got);
+        assert_eq!(left, [0x362C_337E]);
+        let slots = assign(
+            &[(0x362C_337E, Class::Side)],
+            [0x362C_337E, 0x5875_B5DC, 0xF238_661C, 0, 0],
+        );
+        assert_eq!(slots, [0x362C_337E, 0, 0, 0, 0]);
+        // Not asked (another build): as before.
+        assert_eq!(gone.sift(all.clone(), |_| None), all);
+    }
+
+    #[test]
+    fn a_weapon_picked_up_again_is_asked_about_again() {
+        let mut gone = Gone::NEW;
+        gone.sift(alloc::vec![1, 2], |h| Some(h == 1));
+        // In the hand before the list is made anew: no fault of the game's.
+        assert_eq!(gone.held(2, 10, || Some(true)), Some(true));
+        assert!(!gone.wrong);
+        assert_eq!(gone.sift(alloc::vec![1, 2], |h| Some(h == 2)), [2]);
+    }
+
+    #[test]
+    fn a_weapon_in_the_hand_shows_the_games_word_to_be_wrong() {
+        let mut gone = Gone::NEW;
+        let all = alloc::vec![1, 2];
+        assert_eq!(gone.sift(all.clone(), |h| Some(h == 1)), [1]);
+        let no = || Some(false);
+        assert_eq!(gone.held(0, 1, no), None);
+        assert_eq!(gone.held(1, 1, no), None);
+        // For a moment it may lag; for a second it is wrong.
+        assert_eq!(gone.held(2, 10, no), None);
+        assert_eq!(gone.held(2, 10 + DOUBT_US, no), Some(false));
+        assert_eq!(gone.held(2, 20 + DOUBT_US, no), None);
+        assert_eq!(gone.sift(all.clone(), |_| Some(false)), all);
     }
 
     #[test]
