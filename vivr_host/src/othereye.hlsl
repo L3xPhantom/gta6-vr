@@ -780,8 +780,10 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                             if (in_old(q)) q = pf + near_way + slope * (max(old_z(q), behind_z) - near_z);
                         }
                         if (any(abs(q - last) > 3) || !in_old(q)) near_z = -1;
-                        // (Just at its old edge it can hold still too: a thread, along where the hand was.)
-                        else if (hole && old_range(q).x < behind_z) near_z = -1;
+                        // (Just at its old edge it can hold still too: a thread, along where the hand was. Between
+                        // two parts of a gun that moved with it, its edge is what is there.)
+                        else if (hole && (far_z < near_plane / 1.5 || all(abs(behind_way - turn) <= 12))
+                                 && old_range(q).x < behind_z) near_z = -1;
                     }
                     // (If it moved as what is behind it did, the place is sure, and a finger before a gun
                     // is a step that can be taken.)
