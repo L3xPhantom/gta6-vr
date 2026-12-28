@@ -84,7 +84,7 @@ screen by itself, and returns to VR afterwards.
 | Menu button (left hand) | Start (pause menu) |
 | Right stick pressed in and tilted | D-pad (up: phone). The left stick goes on walking |
 | Right stick pressed in + menu button | View / Back (map) |
-| Right stick pressed in and tilted down | A touch: the radar and the bars. Held: the game's markers in the world. Look at one to read about it; the right trigger sets it as the destination, the menu button shows it on the map |
+| Right stick pressed in and tilted down | A touch: the radar and the bars. Held: the game's markers in the world. Each is over its place. Look at one to read about it; the right trigger sets it as the destination, the menu button shows it on the map |
 | Left grip held, on foot | Weapon wheel (LB), except at the belt (magazine) and when it pulls food from the chest |
 | Right stick pressed in + right grip | Take cover, leave cover (RB) |
 | Left trigger + right grip, empty hands | Grab the person in front of you; let go of both to release |

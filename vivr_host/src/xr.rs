@@ -626,6 +626,14 @@ struct Session<'a> {
     eye_key: (u32, u32, u32),
     /// The swapchain of the interface panel, and when an interface was last drawn into it.
     ui_chain: Option<Chain>,
+    /// (0.5.86) Its images have rows for the markers' parts below; its last one has them drawn; and
+    /// whether the markers are open.
+    ui_room: u32,
+    ui_markers: bool,
+    markers: math::Markers,
+    /// (0.5.95) The picture whose interface is in its last image: the game's next one may come
+    /// without, and the markers are where they are for the picture they were drawn with.
+    ui_of: Option<Shown>,
     ui_drawn_at: Option<Instant>,
     /// (0.5.53) Height over width of the picture that interface covers.
     ui_shape: f32,
@@ -854,6 +862,10 @@ impl<'a> Session<'a> {
             eyes: None,
             eye_key: (0, 0, 0),
             ui_chain: None,
+            ui_room: 0,
+            ui_markers: false,
+            markers: math::Markers::default(),
+            ui_of: None,
             ui_drawn_at: None,
             ui_shape: math::UI_SHAPE,
             wrist_hand: None,
@@ -1638,6 +1650,9 @@ impl<'a> Session<'a> {
         let h = ((u64::from(height.max(1)) * u64::from(pixels)) / u64::from(width.max(1))).max(1)
             as u32;
         let (w, h) = math::fit(pixels, h, self.max_size.0, self.max_size.1);
+        // (0.5.86) Below it, room for the markers' parts.
+        let room = math::markers_room(h);
+        let room = if h + room <= self.max_size.1 { room } else { 0 };
         if self
             .ui_chain
             .as_ref()
@@ -1652,7 +1667,8 @@ impl<'a> Session<'a> {
                 self.formats
             ));
         };
-        let (handle, raw) = self.make_swapchain(format, w, h)?;
+        let (handle, raw) = self.make_swapchain(format, w, h + room)?;
+        self.ui_room = room;
         self.ui_chain = Some(Chain {
             handle,
             width: w,
@@ -1661,7 +1677,7 @@ impl<'a> Session<'a> {
             released: false,
         });
         self.renderer
-            .set_ui_targets(&raw, DXGI_FORMAT(format as i32), w, h)?;
+            .set_ui_targets(&raw, DXGI_FORMAT(format as i32), w, h, room)?;
         log!("headset: interface panel: swapchain of {w}x{h}, format {format}, {} images, for the game's interface of {width}x{height}", raw.len());
         Ok(())
     }
@@ -2226,12 +2242,31 @@ impl<'a> Session<'a> {
                 _ => None,
             }
         };
+        let markers = self.markers.step(
+            cfg.markers_in_world && self.ui_room > 0 && crate::pad::weapon_wheel(),
+            self.mapper.map_held(),
+            Instant::now(),
+        );
+        // (0.5.95) The camera it was drawn with, for the markers behind what is written.
+        let view = taken.as_ref().filter(|_| markers).and_then(|(f, _, _)| {
+            let fov_deg = if f.fov_deg >= GAME_FOV_MIN * 0.5 {
+                f.fov_deg
+            } else {
+                self.game_fov_deg.max(GAME_FOV_MIN)
+            };
+            let tan = math::fov_tangents(fov_deg, f.aspect, cfg.fov_horizontal, 1.0);
+            f.cam.map(|c| (c, tan))
+        });
         let look = UiLook {
+            markers,
+            view,
             alpha: cfg.ui_alpha,
             brightness: cfg.ui_brightness,
             // (0.5.31) Not in the game's menu or map: the place chosen on the map is there. Nor with
             // the weapon wheel open (0.5.49): what is chosen is written in its middle.
+            // Nor with the markers, whose ring is there (0.5.95: also while they fade).
             hide_center: if cfg.ui_hide_reticle
+                && !markers
                 && !shm::game_paused()
                 && !crate::pad::weapon_wheel()
             {
@@ -2297,6 +2332,17 @@ impl<'a> Session<'a> {
         if let Some(chain) = self.ui_chain.as_mut().filter(|_| ui_handle.is_some()) {
             // An image released without an interface in it is not shown.
             chain.released = ui_drawn;
+            if self.ui_markers != (ui_drawn && markers) {
+                self.ui_markers = !self.ui_markers;
+                log!(
+                    "headset: the game's markers {}",
+                    if self.ui_markers {
+                        "are shown over their places"
+                    } else {
+                        "are closed: the interface is on its panel"
+                    }
+                );
+            }
             if ui_drawn {
                 self.ui_drawn_at = Some(Instant::now());
                 if let Some(ui) = taken.as_ref().and_then(|(f, _, _)| f.ui.as_ref()) {
@@ -2360,6 +2406,9 @@ impl<'a> Session<'a> {
             pose_seq: frame.pose_seq,
             scope: scope.and_then(|_| self.marks.scope(frame.pose_seq, frame.fov_deg)),
         });
+        if ui_drawn {
+            self.ui_of = self.shown;
+        }
         // Around the head or flat: changed only when a few pictures in a row agree.
         let wants_vr = frame.head_driven && pose.is_some();
         if wants_vr == self.vr {
@@ -2509,6 +2558,7 @@ impl<'a> Session<'a> {
         let quad;
         let panel;
         let wrist: [xr::CompositionLayerQuad; 2];
+        let marked: [xr::CompositionLayerQuad; 5];
         // What the last picture was drawn into: the two eye swapchains, or the one for both.
         let eyes_ready = self
             .eyes
@@ -2527,14 +2577,16 @@ impl<'a> Session<'a> {
             image_array_index: 0,
         };
         // The field of view a picture drawn by the game with `shown` covers.
-        let fov_of = |shown: &Shown| {
+        let tangents = |shown: &Shown| {
             let fov_deg = if shown.fov_deg >= GAME_FOV_MIN * 0.5 {
                 shown.fov_deg
             } else {
                 self.game_fov_deg.max(GAME_FOV_MIN)
             };
-            let (th, tv) =
-                math::fov_tangents(fov_deg, shown.aspect, cfg.fov_horizontal, cfg.image_scale);
+            math::fov_tangents(fov_deg, shown.aspect, cfg.fov_horizontal, cfg.image_scale)
+        };
+        let fov_of = |shown: &Shown| {
+            let (th, tv) = tangents(shown);
             xr::Fovf {
                 angle_left: -th.atan(),
                 angle_right: th.atan(),
@@ -2794,7 +2846,64 @@ impl<'a> Session<'a> {
                         height: cfg.ui_width * aspect,
                     },
                 };
-                layers.push((&panel as *const xr::CompositionLayerQuad).cast());
+                // (0.5.86) The markers over their places, for the view they were drawn with; the
+                // panel keeps the rows above and below them.
+                let over = self
+                    .ui_of
+                    .filter(|_| self.ui_markers && !in_scope)
+                    .and_then(|s| s.pose.map(|p| (p, tangents(&s))));
+                if let Some((drawn, tan)) = over {
+                    let quad =
+                        |(at, size): (Pose, [f32; 2]), px: [i32; 4]| xr::CompositionLayerQuad {
+                            sub_image: xr::SwapchainSubImage {
+                                swapchain: chain.handle,
+                                image_rect: xr::Rect2Di {
+                                    offset: xr::Offset2Di { x: px[0], y: px[1] },
+                                    extent: xr::Extent2Di {
+                                        width: px[2],
+                                        height: px[3],
+                                    },
+                                },
+                                image_array_index: 0,
+                            },
+                            pose: to_xr(at),
+                            size: xr::Extent2Df {
+                                width: size[0],
+                                height: size[1],
+                            },
+                            ..panel
+                        };
+                    let there = |part: [f32; 4]| {
+                        math::piece(pose, [cfg.ui_width, cfg.ui_width * aspect], part)
+                    };
+                    let kept = |part: [f32; 4]| {
+                        let (at, size) = math::part_of(chain.width, chain.height, part);
+                        quad(there(part), [at[0], at[1], size[0], size[1]])
+                    };
+                    let [top, bottom] = math::markers_rows(aspect);
+                    let [all, card] = math::markers_places(
+                        drawn,
+                        tan,
+                        aspect,
+                        cfg.ui_width / cfg.ui_distance.max(0.1),
+                    );
+                    let [all_px, card_px, radar_px] =
+                        math::markers_at(chain.width, chain.height, aspect);
+                    marked = [
+                        quad(all, all_px),
+                        kept([0.0, 0.0, 1.0, top]),
+                        kept([0.0, bottom, 1.0, 1.0]),
+                        quad(there(math::radar_top(aspect)), radar_px),
+                        quad(card, card_px),
+                    ];
+                    layers.extend(
+                        marked
+                            .iter()
+                            .map(|q| (q as *const xr::CompositionLayerQuad).cast()),
+                    );
+                } else {
+                    layers.push((&panel as *const xr::CompositionLayerQuad).cast());
+                }
                 // The radar and the ammunition on the wrist (`ui_wrist`): parts of the same picture.
                 let face = self
                     .wrist_hand

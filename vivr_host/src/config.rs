@@ -200,6 +200,9 @@ pub(crate) struct Config {
     pub ui_height: f32,
     /// The radar and the ammunition on the back of the left wrist too, when it is looked at.
     pub ui_wrist: bool,
+    /// (0.5.86) The game's markers (down held on the direction pad) are shown over their places in
+    /// the world, not on the panel.
+    pub markers_in_world: bool,
     /// The panel stays where it is until the head looks this far away from it (degrees, sideways
     /// and up or down), then glides back in front (0: it always follows the head).
     pub ui_follow_deg: f32,
@@ -287,6 +290,7 @@ impl Config {
         ui_width: 1.4,
         ui_height: -0.05,
         ui_wrist: true,
+        markers_in_world: true,
         ui_follow_deg: 20.0,
         ui_pixels: 1920,
         ui_alpha: 0,
@@ -567,6 +571,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
+            "markers_in_world" => parse_bool(v).map(|x| c.markers_in_world = x).is_some(),
             "ui_height" => parse_f32(v, -2.0, 2.0).map(|x| c.ui_height = x).is_some(),
             "ui_follow_deg" => parse_f32(v, 0.0, 90.0)
                 .map(|x| c.ui_follow_deg = x)
