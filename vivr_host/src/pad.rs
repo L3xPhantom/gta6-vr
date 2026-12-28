@@ -229,8 +229,8 @@ impl Shared {
             self.hand_walk = turn.is_some();
             self.hand_walk_logged = Some(now);
             log!(
-                "paso: dirección del mando {} (d = {:.0} grados)",
-                if self.hand_walk { "activa" } else { "inactiva" },
+                "walk: controller direction {} (d = {:.0} degrees)",
+                if self.hand_walk { "on" } else { "off" },
                 self.hand_turn.map_or(0.0, |(d, _)| d.to_degrees())
             );
         }

@@ -212,7 +212,7 @@ pub(crate) fn frame(head: Option<[f32; 3]>, hands: [Option<[f32; 3]>; 2], trigge
         if on != s.on {
             s.on = on;
             log!(
-                "puños: {} (punches so far: {})",
+                "fists: {} (punches so far: {})",
                 if on {
                     "on (empty hands on foot: the triggers make fists, a fast swing is X for the game)"
                 } else {
@@ -237,7 +237,7 @@ pub(crate) fn frame(head: Option<[f32; 3]>, hands: [Option<[f32; 3]>; 2], trigge
             s.punches += 1;
             if s.punches <= 3 || s.punches % 25 == 0 {
                 log!(
-                    "puños: punch {} with the {} hand",
+                    "fists: punch {} with the {} hand",
                     s.punches,
                     if k == 0 { "left" } else { "right" }
                 );
