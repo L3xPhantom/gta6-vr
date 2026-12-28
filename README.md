@@ -6,7 +6,7 @@ OpenXR headsets may work but are untested. No other mod loader is needed: you co
 larp's `bin\mods` folder (or the `mods` folder of [VODKA](https://github.com/skuza-oss/vodka), a larp
 fork) and play.
 
-> **Status: early and experimental (mod 0.9.198, host 0.5.102, HUD 0.2.4, launcher 0.2.4).**
+> **Status: alpha (mod 0.9.198, host 0.5.102, HUD 0.2.4, launcher 0.2.4).**
 > In the mod now (some parts still being tuned): head-tracked camera that leads the body (VRIK-style),
 > stereo 3D from the game's depth (larp + DLSS), Quest Touch controllers as the game's Xbox pad,
 > both arms and the fingers following the controllers, the body following your real crouch, lean
@@ -15,7 +15,7 @@ fork) and play.
 > hands, a seated mode, punching with your fists, snap turn, first person in cars with both hands on the
 > steering wheel, the weapon wheel over the 3D view, an in-game VR settings menu (Ctrl+Alt+M or both
 > thumbsticks held), and the HUD on its own sharp panel in front of you.
-> Not yet: long sleeves that always follow the moved arm. Expect crashes.
+> Not yet: long sleeves that always follow the moved arm. It is an alpha: expect faults and the odd crash, and please report them.
 
 The long-term goal is something like VRIK for Skyrim: full body, arms that follow your hands (IK),
 aiming with your hands, holsters and gestures. See the [roadmap](#roadmap).

@@ -1,4 +1,4 @@
-**Experimental VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
+**Alpha version of a VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
 Mod 0.9.198 · host 0.5.102 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
 
 ### Install
@@ -218,9 +218,9 @@ The gun poses, the kick and the magazine in the hand come from [larp-vr](https:/
 
 ### Known issues
 
-- Experimental: expect crashes. Please report them with `vivr_host.log` and `vivr.log`.
+- This is an alpha: expect faults and the odd crash. Please report them with `vivr_host.log` and `vivr.log`.
 - Earlier versions were tested by the author with the headset on VODKA 0.7.1 (earlier builds also on larp v1.3.1-rc.4), Meta Quest 3 + Virtual Desktop (VDXR), NVIDIA GPU. The HUD panel has only been tested on VODKA. The DLLs in the zip are built by GitHub from this source.
-- Sometimes the headset stops getting new pictures about a minute after VR starts (the picture freezes); restarting VR or the game fixes it. Being looked into.
+- In earlier tests the picture in the headset sometimes froze about a minute after VR started. The author has not had it while playing. If it happens to you, turn VR off and on (Numpad0) or restart the game, and please tell us.
 - On very fast head turns the edge where new picture comes in can look stretched for a moment (alternate-eye 3D).
 - A long sleeve can stretch for a moment when your arm is far from the game's pose. A short-sleeved top looks best.
 - The game's prompts show Xbox button icons, not Quest ones.
