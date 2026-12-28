@@ -1,5 +1,5 @@
 **Experimental VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
-Mod 0.9.196 · host 0.5.82 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
+Mod 0.9.198 · host 0.5.102 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
 
 ### Install
 
@@ -7,7 +7,7 @@ Mod 0.9.196 · host 0.5.82 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.196.zip` below.
+1. Download `gta6-vr-v0.9.198.zip` below.
 2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
 3. Frame generation **off**, HDR **off**.
 4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
@@ -17,17 +17,32 @@ Mod 0.9.196 · host 0.5.82 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 
 
 Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: [play guide](https://github.com/vilaherba-design/gta6-vr/blob/main/docs/GUIDE.md).
 
-> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
+> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.198 has been tried on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New since 0.9.194
+### New since 0.9.196
+
+- **Look back**: pull the right stick back. On foot you turn round at once; in a vehicle you see what is behind you while you hold it. VR menu > Controllers > "Look back" turns it off.
+- **The game's markers over their places**: with the right stick pressed in and held down, each marker is now drawn over the place it marks, and stays there as you turn your head. `markers_in_world = false` in `vivr_host.toml` puts them back on the panel.
+- **Your eyes stay on your side of a wall** or of a parked vehicle when you lean into it (`eye_walls` in `vivr.toml`). Doors and other objects do not count as walls yet.
+- **Holsters**: they no longer hold weapons you don't carry, and the second pistol always comes out.
+- **Ducking in a car** (B held): the view goes down with you in about a second, or almost three with the pistol out. It used to stay up and then jump.
+- **The experimental second eye** (`own_other_eye`, still off by default): no fingers repeated when a fast hand stops, and cleaner edges round the gun and the hand. While the markers or the weapon wheel blur the picture, PureDark's add-on makes that eye if you have it turned on, so the gun keeps no outline while you hold still.
+
+**Upgrading from 0.9.196:** replace the `.dll` files. Your settings are kept, and the new ones start turned on.
+
+**Not tested yet:** all of this on a real Quest 3. With the simulated headset, host 0.5.102 was played only with alternate eyes and the experimental second eye turned on, not with the settings in this zip.
+
+**Seen in our tests:**
+
+- Turning round on foot, your shirt or neck can show for about a tenth of a second.
+- In a car, looking back far to the right with the pistol out, the pistol can seem to float.
+- Only with `own_other_eye`: with the markers open, an outline of the gun when you move your hand; for a tenth of a second after a fast stop, specks beside the torch and a thin gap by the hammer. With `puredark` on as well, the picture stops for up to a second when VR starts, and it takes 0.4 to 0.9 GB more memory of the graphics card.
+
+### New in 0.9.196
 
 - **The weapon wheel opens with your left hand in front of your chest too.** The grip used to bring out food there. Now food only comes out when the closed hand goes straight up to your mouth, and an empty holster no longer takes the grip.
 - **The game's markers** (right stick pressed in and held down): a ring shows what you aim at. Look at a marker to read about it and pull the right trigger to set it as your destination, without firing. The menu button shows it on the map.
-- **The experimental second eye** (`own_other_eye`, still off by default): the back edge of the slide is clean while you aim still. When a fast hand stops, a piece of the gun can show twice in one eye for a moment.
-
-**Upgrading from 0.9.194:** replace the `.dll` files. Your settings are kept.
-
-**Not tested yet:** these changes on a real Quest 3 (only with the simulated headset), and setting a destination from inside a car.
+- **The experimental second eye** (`own_other_eye`, still off by default): the back edge of the slide is clean while you aim still.
 
 ### New in 0.9.194
 
@@ -68,7 +83,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 - With both hands on the wheel, a hand is sometimes drawn in the lap or off the rim. The car still turns properly.
 - In a lorry, the shirt can cross the view for a moment a few seconds after you sit down.
-- Tall ladders, revolvers, flash grenades and shooting with the parachute open are untested.
+- Flash grenades and setting a destination from inside a car are untested.
 - Reloading the Boomer launcher works, but its round can't be seen in the hand.
 - Torn or repeated bits can show beside the gun, the hands and cars with alternate eyes and PureDark.
 - Looking straight down while crouched, a corner of the sleeve can still be cut.
