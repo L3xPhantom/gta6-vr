@@ -562,19 +562,13 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
              && abs(made_z(int2(other_x, p.y)) - far_z) <= 0.1 * far_z + 1e-5;
     }
 
-    [branch] if (hole && !crack && (flags & 1)) {
-        float2 o = carried(p, max(far_z * 1.12, near_plane / 1.5));
-        if (o.x >= 0) {
-            result[p] = show(old_at(o), float3(1, 0.3, 0.6));
-            return;
-        }
-    }
-
     // What is at both sides of the hole moved as one (all of it stood still, or it is one thing):
     // then so did what is in it, and this eye's last picture has it. (Something as far as neither
     // may be a third thing, that moves: `as_one` waits for that to be looked at.)
     float far_limit = 0;
     bool as_one = false;
+    float2 sides = -1;
+    float3 mark = 0;
     float2 behind_way = hole && !crack && far_x >= 0 ? moved_behind(int2(far_x, p.y), far_x > p.x ? 1 : -1) : 0;
     if (hole && !crack && other_x >= 0 && (flags & 1)) {
         float other_z = made_z(int2(other_x, p.y));
@@ -584,8 +578,8 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         if (all(abs(a - b) < 1.5) && in_old(o)) {
             float d = old_z(o);
             if (abs(d - far_z) < 0.04 * far_z + 1e-5 || abs(d - other_z) < 0.04 * other_z) {
-                result[p] = show(old_at(o), float3(0, 0.6, 0.6));
-                return;
+                sides = o;
+                mark = float3(0, 0.6, 0.6);
             }
             // (Farther than an arm reaches, that is somebody or something who stood there; if they walked
             // away, `gone` says so.)
@@ -597,7 +591,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
         far_limit = other_z * (world ? 1.15 : 0.8);
         // The near side moved by itself (a car that comes out from behind the gun): as much of it as
         // this eye saw reaches as far as its own way says, over what was behind it then.
-        [branch] if (!world) {
+        [branch] if (!world && sides.x < 0) {
             float2 m = moved_behind(int2(other_x, p.y), other_x > p.x ? 1 : -1);
             // The hand and what it holds, that went far: each part's way goes with its own distance (a
             // torch behind a finger went less far than the finger). The nearest one that fits.
@@ -629,11 +623,22 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 float floor_z = far_z * 1.05 + 1e-5;
                 if (d > max(floor_z, other_z * 0.7) && d < other_z * 1.3
                     && goes_on(float2(other_x, p.y) + m, its, other_z, floor_z, 0.8)) {
-                    result[p] = show(old_at(its), float3(1, 0.6, 0.8));
-                    return;
+                    sides = its;
+                    mark = float3(1, 0.6, 0.8);
                 }
             }
         }
+    }
+
+    [branch] if (hole && sides.x >= 0) {
+        // (A part of the gun can be before that, that the frame does not show in all of this row.)
+        float2 its = carried(p, max(far_z * 1.12, near_plane / 1.5));
+        if (its.x >= 0) {
+            sides = its;
+            mark = float3(1, 0.3, 0.6);
+        }
+        result[p] = show(old_at(sides), mark);
+        return;
     }
 
     // A near thing that the frame's border cuts goes on past it, and this eye sees more of it: moved
